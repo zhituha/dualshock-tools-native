@@ -28,9 +28,10 @@ Start with **read-only** features:
 
 1. Plug the controller in over USB. Run `dualshock-tools.exe`. Press **Refresh**, then **Connect**.
 2. Confirm the device name, USB link, battery, the controller drawing, touchpad fingers, and **Live input** sticks/buttons. Live input should follow the controller immediately. The window follows the Windows light or dark theme, and warning text stays dark on a light background. The window opens sized for the current monitor, including 1366x768 and 1920x1080 at 100%, 125%, and 150% scaling. If a panel is taller than the window, a scrollbar stays visible; nothing is clipped without one.
-3. Open **Controller info** and check firmware date, serial (DualSense), board model, NVS status.
-4. Only after that, try center/range calibration. Click anywhere on the **Stick center** or **Stick range** card to open that wizard. The arrow under those cards points to **Save changes permanently**, which is the next step after calibrating. Each wizard shows the current step, live sticks, target markers, and progress. Advance with **Continue**, Space, Enter, or the controller Cross button. Release Cross before the next step. Cross is ignored while a sample is being stored, and during range sampling until **Done** unlocks. Those writes stay in RAM until **Save changes permanently**. Unplug to undo RAM changes.
-5. Permanent save, NVS unlock, finetune write, and reboot all require an explicit confirmation dialog.
+3. Open **Controller info** and check firmware date, serial (DualSense), board model, NVS status. Open **History** after a connect: the local service log records the controller identity, and a later calibration adds before/after stick measurements. **Export report** writes a readable HTML file for that controller.
+4. The service log lives in `Documents\DualShock Tools\service-log.jsonl`. Each line includes a SHA-256 hash of the previous line. If that chain is broken, the app shows a warning and does not append further records.
+5. Only after that, try center/range calibration. Click anywhere on the **Stick center** or **Stick range** card to open that wizard. The arrow under those cards points to **Save changes permanently**, which is the next step after calibrating. Each wizard shows the current step, live sticks, target markers, and progress. Advance with **Continue**, Space, Enter, or the controller Cross button. Release Cross before the next step. Cross is ignored while a sample is being stored, and during range sampling until **Done** unlocks. Those writes stay in RAM until **Save changes permanently**. Unplug to undo RAM changes.
+6. Permanent save, NVS unlock, finetune write, and reboot all require an explicit confirmation dialog.
 
 If Windows blocks HID access, close Steam / DSX / other tools that hold the controller.
 
@@ -76,12 +77,13 @@ dualshock-tools.exe --debug
 | Save permanently (NVS unlock + lock; Edge module sequence) | **Permanent flash write** |
 | NVS lock / unlock, controller reset | Write |
 | Confirmation dialogs before calibration start, NVS unlock, finetune, reset, permanent save | UI guard |
+| Local controller service log, History tab, hash-chain check, and HTML report export | Local files only |
 
 ### Not yet implemented
 
 - Quick-test suite (rumble, adaptive triggers, speaker, microphone, lights)
 - Full DualSense finetune editor (circularity / directional sliders)
-- Calibration history restore
+- Calibration history restore from the original browser `localStorage`
 - Output reports (LED, rumble) except as needed later
 - Translations and the original web UI chrome
 - Permanent-save progress modal for Edge (the sequence itself is implemented)

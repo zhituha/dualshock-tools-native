@@ -36,12 +36,17 @@ WebHID `sendFeatureReport(id, data)` sends `data` without the report ID. hidapi 
 | `js/modals/calib-center-modal.js` | Center calibration wizard | Welcome, four corner steps, sample/store, quick calibrate |
 | `js/modals/calib-range-modal.js` | Range calibration wizard | Sampling banner, live sticks, progress, 15 s Done unlock |
 | `js/utils.js` `format_mac_from_view` | `protocol::feature::format_mac` | Six bytes reversed |
+| `js/controllers/ds4-controller.js` `getSerialNumber` / `getBdAddr` | `service_log::ds4_mac_from_feature_12` | Feature 0x12, `format_mac_from_view(view, 1)` |
+| `js/controllers/ds5-controller.js` `getSerialNumber` | `service_log::ds5_serial_from_system_info` | `getSystemInfo(1, 19, 17)` ASCII serial; Edge and VR2 use the same call |
+| `js/core.js` `collectCircularityData` | `service_log::collect_circularity` | 48 angular bins, max distance per bin |
+| `js/stick-renderer.js` `calculateCircularityError` | `service_log::circularity_error` | RMS of `(val - 1)` for `val > 0.2`, times 100 |
+| `js/modals/calib-range-modal.js` fill ratio | `service_log::range_coverage` | Bins with distance `> 0.80`, divided by 48 |
 
 ## Intentionally not ported (yet)
 
 - Quick tests (haptics, speaker, mic, lights) and output-report LED/rumble
 - Full finetune UI (circularity editor); RAM read/write of the 12 values is present
-- Calibration history restore from `localStorage`
+- Calibration history restore from the original browser `localStorage`. The native app keeps its own append-only service log under Documents.
 - Multi-language UI. Original analytics (`the.al` / `ds4_a` / `ds4_l`) are omitted; this app makes no network requests.
 - Original web chrome around the calibration modals; the native wizard keeps the same steps and instruction text.
 - WebHID / browser connection flow

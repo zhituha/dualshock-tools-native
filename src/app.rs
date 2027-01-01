@@ -5,6 +5,10 @@ use dualshock_tools::hid::{enumerate, open_detected, DetectedDevice, NativeDevic
 use dualshock_tools::protocol::input::{parse_input, InputState, Link, TOUCH_RAW_H, TOUCH_RAW_W};
 use dualshock_tools::protocol::nvs::NvStatus;
 use dualshock_tools::protocol::Model;
+use dualshock_tools::service_log::{
+    blank_record, collect_circularity, identity_from_info, measurement, service_dir, ControllerIdentity,
+    ServiceLog, StickMeasurement, CIRCULARITY_BINS,
+};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -38,6 +42,7 @@ enum Evt {
     Connected {
         name: String,
         model: Model,
+        pid: u16,
         usb: bool,
     },
     Disconnected,
@@ -192,6 +197,7 @@ fn handle_cmd(
                     let _ = evt.send(Evt::Connected {
                         name,
                         model: dev.model,
+                        pid: dev.pid,
                         usb,
                     });
                     *session = Some(sess);
@@ -301,6 +307,7 @@ enum Tab {
     Info,
     Calibrate,
     Advanced,
+    History,
 }
 
 #[derive(PartialEq, Eq)]
@@ -475,6 +482,7 @@ pub struct DualSenseApp {
     connected: bool,
     device_name: String,
     model: Option<Model>,
+    pid: u16,
     usb: bool,
     info: Option<SessionInfo>,
     nv: Option<NvStatus>,
@@ -494,6 +502,14 @@ pub struct DualSenseApp {
     cross_down: bool,
     cross_wait_release: bool,
     preview: bool,
+    service_log: Option<ServiceLog>,
+    log_warning: Option<String>,
+    history_selected: Option<String>,
+    logged_connection: bool,
+    pending_before: Option<StickMeasurement>,
+    pending_calibration: Option<String>,
+    left_circ: [f32; CIRCULARITY_BINS],
+    right_circ: [f32; CIRCULARITY_BINS],
 }
 
 impl DualSenseApp {
@@ -512,6 +528,7 @@ impl DualSenseApp {
             connected: false,
             device_name: String::new(),
             model: None,
+            pid: 0,
             usb: true,
             info: None,
             nv: None,
@@ -531,7 +548,16 @@ impl DualSenseApp {
             cross_down: false,
             cross_wait_release: false,
             preview: false,
+            service_log: None,
+            log_warning: None,
+            history_selected: None,
+            logged_connection: false,
+            pending_before: None,
+            pending_calibration: None,
+            left_circ: [0.0; CIRCULARITY_BINS],
+            right_circ: [0.0; CIRCULARITY_BINS],
         };
+        app.open_service_log();
         app.apply_preview_if_requested();
         app
     }
@@ -579,6 +605,11 @@ impl DualSenseApp {
                 self.unsaved = true;
                 self.status = "Preview: calibration tab.".into();
             }
+            "history" => {
+                self.tab = Tab::History;
+                self.seed_preview_history();
+                self.status = "Preview: service history.".into();
+            }
             _ => {
                 let mut wiz = CalibWizard::center();
                 wiz.phase = WizardPhase::Step;
@@ -598,6 +629,10 @@ impl DualSenseApp {
     fn poll(&mut self) {
         if !self.preview {
             self.input = self.live.snapshot();
+        }
+        if self.connected {
+            collect_circularity(&mut self.left_circ, self.input.left.x, self.input.left.y);
+            collect_circularity(&mut self.right_circ, self.input.right.x, self.input.right.y);
         }
         if let Some(wiz) = self.wizard.as_mut() {
             if wiz.kind == WizardKind::Range && wiz.phase == WizardPhase::Sampling {
@@ -620,11 +655,15 @@ impl DualSenseApp {
                         self.status = format!("Found {} controller(s).", self.devices.len());
                     }
                 }
-                Evt::Connected { name, model, usb } => {
+                Evt::Connected { name, model, pid, usb } => {
                     self.connected = true;
                     self.device_name = name;
                     self.model = Some(model);
+                    self.pid = pid;
                     self.usb = usb;
+                    self.logged_connection = false;
+                    self.left_circ = [0.0; CIRCULARITY_BINS];
+                    self.right_circ = [0.0; CIRCULARITY_BINS];
                     self.error = None;
                     self.status = if usb {
                         "Connected over USB.".into()
@@ -638,6 +677,12 @@ impl DualSenseApp {
                     self.nv = None;
                     self.model = None;
                     self.unsaved = false;
+                    if self.wizard.is_some() {
+                        self.finish_calibration_log(
+                            false,
+                            Some("Controller disconnected during calibration.".into()),
+                        );
+                    }
                     if let Some(wiz) = self.wizard.as_mut() {
                         wiz.phase = WizardPhase::Failure;
                         wiz.pending = PendingCalib::None;
@@ -653,15 +698,24 @@ impl DualSenseApp {
                         self.nv = Some(nv);
                     }
                     self.info = Some(info);
+                    self.log_connect_if_needed();
                 }
                 Evt::Nv(nv) => self.nv = Some(nv),
                 Evt::Status(s) => {
                     self.status = s.clone();
                     self.error = None;
+                    if s == "Changes saved permanently." {
+                        self.log_permanent_save(true, None);
+                    }
                     self.on_calib_status(true, s);
                 }
                 Evt::Error(e) => {
                     self.error = Some(e.clone());
+                    if self.pending_calibration.is_some() {
+                        self.finish_calibration_log(false, Some(e.clone()));
+                    } else if e.contains("save") || e.contains("NVS") || e.contains("flash") {
+                        self.log_permanent_save(false, Some(e.clone()));
+                    }
                     self.on_calib_status(false, e);
                 }
                 Evt::Unsaved(v) => self.unsaved = v,
@@ -707,6 +761,7 @@ impl DualSenseApp {
                 wiz.phase = WizardPhase::Success;
                 wiz.step = 5;
                 wiz.message = "Calibration completed successfully! Have a nice day :)".into();
+                self.finish_calibration_log(true, None);
             }
             PendingCalib::RangeBegin => {
                 wiz.pending = PendingCalib::None;
@@ -719,9 +774,109 @@ impl DualSenseApp {
                 wiz.pending = PendingCalib::None;
                 wiz.phase = WizardPhase::Success;
                 wiz.message = "Range calibration completed. Changes are in RAM only.".into();
+                self.finish_calibration_log(true, None);
             }
             PendingCalib::None => {}
         }
+    }
+
+    fn open_service_log(&mut self) {
+        match service_dir().and_then(|dir| ServiceLog::open(&dir)) {
+            Ok(log) => {
+                if let Some(warning) = log.chain().warning.clone() {
+                    self.log_warning = Some(warning);
+                }
+                self.service_log = Some(log);
+            }
+            Err(e) => {
+                self.log_warning = Some(format!("Service log unavailable: {e}"));
+            }
+        }
+    }
+
+    fn current_identity(&self) -> ControllerIdentity {
+        let model = self.model.unwrap_or(Model::Ds4);
+        if let Some(info) = &self.info {
+            identity_from_info(model, self.pid, self.usb, &info.info)
+        } else {
+            identity_from_info(model, self.pid, self.usb, &Default::default())
+        }
+    }
+
+    fn current_measurement(&self) -> StickMeasurement {
+        let right = self
+            .model
+            .map(|m| m.stick_count() == 2)
+            .unwrap_or(true)
+            .then_some((self.input.right.x, self.input.right.y));
+        measurement(
+            (self.input.left.x, self.input.left.y),
+            right,
+            &self.left_circ,
+            &self.right_circ,
+        )
+    }
+
+    fn append_log(&mut self, record: dualshock_tools::service_log::LogRecord) {
+        if self.preview {
+            return;
+        }
+        let Some(log) = self.service_log.as_mut() else {
+            return;
+        };
+        if let Err(e) = log.append(record) {
+            self.log_warning = Some(e);
+        }
+    }
+
+    fn log_connect_if_needed(&mut self) {
+        if self.logged_connection || self.preview {
+            return;
+        }
+        self.logged_connection = true;
+        let record = blank_record("connect", self.current_identity());
+        self.append_log(record);
+    }
+
+    fn begin_calibration_log(&mut self, kind: &str) {
+        self.pending_calibration = Some(kind.into());
+        self.pending_before = Some(self.current_measurement());
+        if kind == "range" {
+            self.left_circ = [0.0; CIRCULARITY_BINS];
+            self.right_circ = [0.0; CIRCULARITY_BINS];
+        }
+    }
+
+    fn finish_calibration_log(&mut self, ok: bool, error: Option<String>) {
+        let Some(kind) = self.pending_calibration.take() else {
+            return;
+        };
+        let mut record = blank_record("calibration", self.current_identity());
+        record.calibration = Some(kind);
+        record.storage = Some("ram".into());
+        record.result = Some(
+            if ok {
+                "ok"
+            } else if error.as_deref() == Some("cancelled") {
+                "cancelled"
+            } else {
+                "error"
+            }
+            .into(),
+        );
+        record.error = error;
+        record.before = self.pending_before.take();
+        record.after = Some(self.current_measurement());
+        self.append_log(record);
+    }
+
+    fn log_permanent_save(&mut self, ok: bool, error: Option<String>) {
+        let mut record = blank_record("save", self.current_identity());
+        record.storage = Some("nvs".into());
+        record.result = Some(if ok { "ok" } else { "error" }.into());
+        record.error = error;
+        record.after = Some(self.current_measurement());
+        self.append_log(record);
     }
 
     fn writes_allowed(&self) -> bool {
@@ -794,6 +949,9 @@ impl eframe::App for DualSenseApp {
                     "Calibration is running. Other controls are disabled until it finishes or you cancel.",
                 );
             }
+            if let Some(warning) = &self.log_warning {
+                ui.colored_label(error_color(ui), warning);
+            }
             if self.connected {
                 ui.horizontal(|ui| {
                     ui.label(&self.device_name);
@@ -832,6 +990,7 @@ impl eframe::App for DualSenseApp {
                     ui.selectable_value(&mut self.tab, Tab::Info, "Controller info");
                     ui.selectable_value(&mut self.tab, Tab::Calibrate, "Calibration");
                     ui.selectable_value(&mut self.tab, Tab::Advanced, "Advanced");
+                    ui.selectable_value(&mut self.tab, Tab::History, "History");
                 });
             });
             ui.separator();
@@ -845,6 +1004,7 @@ impl eframe::App for DualSenseApp {
                         Tab::Info => self.ui_info(ui),
                         Tab::Calibrate => self.ui_calib(ui),
                         Tab::Advanced => self.ui_advanced(ui),
+                        Tab::History => self.ui_history(ui),
                     }
                 });
         });
@@ -1049,6 +1209,181 @@ impl DualSenseApp {
                     }
                 });
             });
+        }
+    }
+
+    fn seed_preview_history(&mut self) {
+        let dir = std::env::temp_dir().join("dualshock-tools-preview-history");
+        let _ = std::fs::remove_dir_all(&dir);
+        let Ok(mut log) = ServiceLog::open(&dir) else {
+            return;
+        };
+        let identity = ControllerIdentity {
+            id: "11:22:33:44:55:66".into(),
+            id_kind: "bluetooth_mac".into(),
+            model: "Sony DualShock 4 V2".into(),
+            pid: "0x09CC".into(),
+            firmware: "May  1 2019".into(),
+            board: "JDM-055".into(),
+            connection: "USB".into(),
+        };
+        let _ = log.append(blank_record("connect", identity.clone()));
+        let mut before_bins = [0.0f32; CIRCULARITY_BINS];
+        let mut after_bins = [0.95f32; CIRCULARITY_BINS];
+        after_bins[0] = 1.08;
+        after_bins[12] = 0.91;
+        for slot in before_bins.iter_mut() {
+            *slot = 0.4;
+        }
+        let mut calibration = blank_record("calibration", identity.clone());
+        calibration.calibration = Some("center".into());
+        calibration.storage = Some("ram".into());
+        calibration.result = Some("ok".into());
+        calibration.before = Some(measurement(
+            (-0.18, 0.11),
+            Some((0.09, -0.07)),
+            &before_bins,
+            &before_bins,
+        ));
+        calibration.after = Some(measurement(
+            (-0.01, 0.00),
+            Some((0.00, 0.01)),
+            &after_bins,
+            &after_bins,
+        ));
+        let _ = log.append(calibration);
+        let mut save = blank_record("save", identity.clone());
+        save.storage = Some("nvs".into());
+        save.result = Some("ok".into());
+        let _ = log.append(save);
+        self.history_selected = Some(identity.id);
+        self.service_log = Some(log);
+        self.log_warning = None;
+    }
+
+    fn ui_history(&mut self, ui: &mut egui::Ui) {
+        ui.label("Local service log. Records stay in Documents\\DualShock Tools and are not uploaded.");
+        if let Some(log) = &self.service_log {
+            ui.label(format!("Log file: {}", log.path().display()));
+            if !log.chain().ok {
+                ui.colored_label(
+                    error_color(ui),
+                    log.chain()
+                        .warning
+                        .clone()
+                        .unwrap_or_else(|| "Service log hash chain is broken.".into()),
+                );
+            } else {
+                ui.label(format!(
+                    "Hash chain verified ({} records).",
+                    log.chain().records
+                ));
+            }
+        } else if let Some(warning) = &self.log_warning {
+            ui.colored_label(error_color(ui), warning);
+            return;
+        }
+        let summaries = self
+            .service_log
+            .as_ref()
+            .map(|log| log.summaries())
+            .unwrap_or_default();
+        if summaries.is_empty() {
+            ui.label("No controllers have been recorded yet. Connect a controller to start the log.");
+            return;
+        }
+        if self.history_selected.is_none() {
+            self.history_selected = summaries.first().map(|s| s.identity.id.clone());
+        }
+        ui.separator();
+        ui.label(RichText::new("Known controllers").strong());
+        for summary in &summaries {
+            let selected = self.history_selected.as_deref() == Some(summary.identity.id.as_str());
+            let label = format!(
+                "{}  {}  first {}  last {}  sessions {}  calibrations {}",
+                summary.identity.id,
+                summary.identity.model,
+                summary.first_seen,
+                summary.last_seen,
+                summary.sessions,
+                summary.calibrations
+            );
+            if ui.selectable_label(selected, label).clicked() {
+                self.history_selected = Some(summary.identity.id.clone());
+            }
+        }
+        let Some(id) = self.history_selected.clone() else {
+            return;
+        };
+        ui.separator();
+        if ui.button("Export report").clicked() {
+            self.export_history(&id);
+        }
+        ui.label(RichText::new("Timeline").strong());
+        let timeline = self
+            .service_log
+            .as_ref()
+            .map(|log| {
+                log.timeline(&id)
+                    .into_iter()
+                    .map(|r| {
+                        format!(
+                            "{}  {}  {}",
+                            r.local,
+                            r.kind,
+                            r.result.clone().unwrap_or_else(|| r.identity.connection.clone())
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for line in timeline {
+            ui.label(line);
+        }
+        if let Some(log) = &self.service_log {
+            for record in log.timeline(&id) {
+                if record.kind != "calibration" && record.kind != "save" {
+                    continue;
+                }
+                ui.group(|ui| {
+                    ui.label(format!(
+                        "{}  {}  {}",
+                        record.local,
+                        record.calibration.clone().unwrap_or_else(|| "save".into()),
+                        record.storage.clone().unwrap_or_default()
+                    ));
+                    if let Some(before) = &record.before {
+                        ui.label(measurement_line("Before", before));
+                    }
+                    if let Some(after) = &record.after {
+                        ui.label(measurement_line("After", after));
+                    }
+                    if let Some(error) = &record.error {
+                        ui.colored_label(error_color(ui), error);
+                    }
+                });
+            }
+        }
+    }
+
+    fn export_history(&mut self, id: &str) {
+        let Some(log) = &self.service_log else {
+            return;
+        };
+        let safe: String = id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dest = match service_dir() {
+            Ok(dir) => dir.join("reports").join(format!("{safe}.html")),
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        match log.export_html(id, &dest) {
+            Ok(()) => self.status = format!("Report written to {}", dest.display()),
+            Err(e) => self.error = Some(e),
         }
     }
 
@@ -1514,6 +1849,7 @@ impl DualSenseApp {
                 wiz.phase = WizardPhase::Busy;
                 wiz.pending = PendingCalib::CenterBegin;
                 wiz.message = "Initializing...".into();
+                self.begin_calibration_log("center");
                 self.worker.send(Cmd::CenterBegin);
             }
         }
@@ -1527,6 +1863,7 @@ impl DualSenseApp {
                 wiz.phase = WizardPhase::Busy;
                 wiz.pending = PendingCalib::QuickCenter;
                 wiz.message = "Recentering the controller sticks. Please do not close this window and do not disconnect your controller.".into();
+                self.begin_calibration_log("quick-center");
                 self.worker.send(Cmd::QuickCenter);
             }
         }
@@ -1564,6 +1901,7 @@ impl DualSenseApp {
                 wiz.phase = WizardPhase::Busy;
                 wiz.pending = PendingCalib::RangeBegin;
                 wiz.message = "Starting range calibration...".into();
+                self.begin_calibration_log("range");
                 self.worker.send(Cmd::RangeBegin);
             }
         }
@@ -1593,6 +1931,7 @@ impl DualSenseApp {
                 wiz.pending = PendingCalib::None;
                 wiz.message = "Cancelled.".into();
             }
+            self.finish_calibration_log(false, Some("cancelled".into()));
         }
         if start_center || start_quick || continue_center || start_range || finish_range {
             self.arm_cross_gate();
@@ -1805,6 +2144,29 @@ fn warn_color(ui: &egui::Ui) -> Color32 {
     } else {
         Color32::BLACK
     }
+}
+
+fn measurement_line(label: &str, m: &StickMeasurement) -> String {
+    let pct = |v: Option<f32>| {
+        v.map(|n| format!("{n:.2}%"))
+            .unwrap_or_else(|| "n/a".into())
+    };
+    let cover = |v: Option<f32>| {
+        v.map(|n| format!("{:.0}%", n * 100.0))
+            .unwrap_or_else(|| "n/a".into())
+    };
+    format!(
+        "{label}: L offset {:.3}  R offset {}  L circularity {}  R circularity {}  L range {}  R range {}",
+        m.left_center.offset,
+        m.right_center
+            .as_ref()
+            .map(|r| format!("{:.3}", r.offset))
+            .unwrap_or_else(|| "n/a".into()),
+        pct(m.left_circularity_error),
+        pct(m.right_circularity_error),
+        cover(m.left_range_coverage),
+        cover(m.right_range_coverage),
+    )
 }
 
 fn error_color(ui: &egui::Ui) -> Color32 {
