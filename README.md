@@ -18,7 +18,7 @@ Download the latest Windows x64 build from [GitHub Releases](https://github.com/
 Check the checksum before running the exe:
 
 ```bat
-certutil -hashfile dualshock-tools-native-v0.5.0-x64.exe SHA256
+certutil -hashfile dualshock-tools-native-v0.6.0-x64.exe SHA256
 ```
 
 Compare the printed hash with the `.sha256` file. The window title and **About** show the same version as the release tag.
@@ -124,7 +124,7 @@ The app does not contact any server. Original DualShock Tools analytics (`the.al
 Run from a terminal:
 
 ```bat
-dualshock-tools-native-v0.5.0-x64.exe --debug
+dualshock-tools-native-v0.6.0-x64.exe --debug
 ```
 
 `--debug` opens a console with startup logs. A log file is also written next to the exe, or to `%LOCALAPPDATA%\DualShockTools\dualshock-tools.log` if that folder is not writable. Crashes show a message box and the same log.
