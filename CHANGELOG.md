@@ -15,6 +15,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Changed
 
 - The default History report is PDF. HTML export remains available as a secondary option.
+- Added [BUILD.md](BUILD.md) with Windows, Linux, and macOS build-from-source notes. Official releases remain Windows-only.
 
 ## [0.5.0] - 2027-01-01
 

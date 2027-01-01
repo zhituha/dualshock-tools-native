@@ -135,35 +135,17 @@ The first delivered GNU/MinGW build could crash on startup with `0xC0000005` bec
 
 ## Build
 
-### Windows x64 release (MSVC)
+Official releases are Windows-only. See [BUILD.md](BUILD.md) for build-from-source instructions on Windows (MSVC), Linux, and macOS. Linux and macOS builds are community/untested.
 
 On Windows, install Rust and Visual Studio Build Tools, then:
 
 ```bat
+rustup target add x86_64-pc-windows-msvc
 cargo build --release --locked --target x86_64-pc-windows-msvc
 target\x86_64-pc-windows-msvc\release\dualshock-tools.exe --smoke-test
 ```
 
-From Linux, the delivered artifact is produced with cargo-xwin:
-
-```bash
-cargo install cargo-xwin
-./scripts/build-windows.sh
-```
-
-The script writes `dist/dualshock-tools.exe`.
-
-Do not ship a `x86_64-pc-windows-gnu` build made with Rust 1.101 and MinGW binutils older than 2.44.
-
-### Tests
-
-```bash
-cargo test --locked
-```
-
-Unit tests check report encoding/decoding against byte sequences from the original JS. They do not need a controller.
-
-Push and pull-request CI builds the MSVC exe on `windows-latest`, runs the tests and `--smoke-test`, and uploads the exe as a workflow artifact.
+Push and pull-request CI builds the MSVC exe on `windows-latest`, runs the tests and `--smoke-test`, and uploads the exe as a workflow artifact. There are no Linux or macOS CI jobs.
 
 ## Cut a release
 
