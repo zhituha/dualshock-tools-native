@@ -1,3 +1,4 @@
+pub mod controller_svg;
 pub mod device;
 pub mod diag;
 pub mod hid;

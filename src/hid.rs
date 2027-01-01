@@ -182,6 +182,29 @@ impl NativeDevice {
             Ok(Some(buf[..n].to_vec()))
         }
     }
+
+    /// Wait for one report, then drain every already-queued report and keep the newest.
+    /// DualShock 4 USB sends about 250 reports per second. Reading one report per
+    /// UI/worker cycle lets the HID queue grow and the live view lag by seconds.
+    pub fn read_latest_input(&self, first_timeout_ms: i32) -> Result<Option<Vec<u8>>, HidError> {
+        let Some(first) = self.read_input(first_timeout_ms)? else {
+            return Ok(None);
+        };
+        let mut latest = first;
+        // Bound the drain so a stuck flood cannot starve command handling.
+        for _ in 0..256 {
+            match self.read_input(0)? {
+                Some(next) => latest = next,
+                None => break,
+            }
+        }
+        Ok(Some(latest))
+    }
+}
+
+/// Keep the last report from a drained batch. Used by tests and by the live path.
+pub fn keep_latest_report<T>(reports: impl IntoIterator<Item = T>) -> Option<T> {
+    reports.into_iter().last()
 }
 
 /// Trait so protocol sessions can run against a mock device in tests.

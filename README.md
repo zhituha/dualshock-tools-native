@@ -27,9 +27,9 @@ Only official controllers are supported. Clone detection follows the original he
 Start with **read-only** features:
 
 1. Plug the controller in over USB. Run `dualshock-tools.exe`. Press **Refresh**, then **Connect**.
-2. Confirm the device name, USB link, battery, and **Live input** sticks/buttons.
+2. Confirm the device name, USB link, battery, the controller drawing, touchpad fingers, and **Live input** sticks/buttons. Live input should follow the controller immediately.
 3. Open **Controller info** and check firmware date, serial (DualSense), board model, NVS status.
-4. Only after that, try center/range calibration. Those writes stay in RAM until **Save changes permanently**. Unplug to undo RAM changes.
+4. Only after that, try center/range calibration. Each action opens a wizard that shows the current step, live sticks, and progress. Those writes stay in RAM until **Save changes permanently**. Unplug to undo RAM changes.
 5. Permanent save, NVS unlock, finetune write, and reboot all require an explicit confirmation dialog.
 
 If Windows blocks HID access, close Steam / DSX / other tools that hold the controller.
@@ -64,12 +64,14 @@ dualshock-tools.exe --debug
 | --- | --- |
 | Device detection (VID/PID, gamepad HID collection) | Read-only |
 | USB connect, live sticks, buttons, triggers, battery, IMU | Read-only |
+| DualShock 4 / DualSense / Edge controller drawing with live buttons, sticks, triggers, and touch circles | Read-only |
+| Touchpad fingers (active, id, coordinates) and touchpad click | Read-only |
 | Bluetooth live view when full reports are available | Read-only |
 | DualShock 4 / DualSense / Edge / VR2 info and firmware fields | Read-only |
 | NVS status query | Read-only (sends a query command) |
 | DualSense usage telemetry when firmware is new enough | Read-only |
-| Stick center calibration (step and quick) | Writes RAM |
-| Stick range calibration | Writes RAM |
+| Stick center calibration wizard (four steps, plus quick) | Writes RAM |
+| Stick range calibration wizard with live sticks and progress | Writes RAM |
 | DualSense finetune 12-value read/write | Read, then RAM write |
 | Save permanently (NVS unlock + lock; Edge module sequence) | **Permanent flash write** |
 | NVS lock / unlock, controller reset | Write |

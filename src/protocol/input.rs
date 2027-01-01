@@ -34,6 +34,10 @@ pub struct TouchPoint {
     pub y: u16,
 }
 
+/// DualShock / DualSense touchpad raw coordinate range used by the original JS.
+pub const TOUCH_RAW_W: u16 = 1920;
+pub const TOUCH_RAW_H: u16 = 943;
+
 #[derive(Debug, Clone, Default)]
 pub struct InputState {
     pub left: Stick,
@@ -48,6 +52,16 @@ pub struct InputState {
     pub l2_stop: u8,
     pub r2_stop: u8,
     pub link: Link,
+}
+
+impl InputState {
+    pub fn pressed(&self, name: &str) -> bool {
+        self.buttons.iter().any(|(n, p)| n == name && *p)
+    }
+
+    pub fn touchpad_clicked(&self) -> bool {
+        self.pressed("touchpad")
+    }
 }
 
 #[derive(Clone, Copy)]

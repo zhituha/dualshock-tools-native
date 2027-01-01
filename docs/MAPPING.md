@@ -29,10 +29,12 @@ WebHID `sendFeatureReport(id, data)` sends `data` without the report ID. hidapi 
 | `js/controllers/ds5-edge-controller.js` `flashModules` | `Session::flash_edge_modules` | Unlock modules, NVS, rewrite finetune, lock |
 | `js/controllers/vr2-controller.js` | Same DS5 command set | One stick; experimental, as in the original |
 | `js/controller-manager.js` `_recordButtonStates` | `protocol::input::parse_input` | Axis formula `(v - 127.5) / 128` |
+| `js/controller-manager.js` `_parseTouchPoints` | `protocol::input::parse_input` | DS4 offset 34, DS5 offset 32; 12-bit x/y; active when bit 7 is clear |
+| `js/core.js` `update_ds_button_svg` / stick translate / `update_touchpad_circles` | `controller_svg` | Original MIT SVGs; infill highlight, stick offset 25, touch raw range 1920×943 |
 | `js/controller-manager.js` `calibrateRangeOnClose` | `range_end_is_benign` | Codes 3/4/5 treated as completed |
 | `js/core.js` `continue_connection` USB check | Worker connect path | USB payload 63 bytes / hidapi 64 |
-| `js/modals/calib-center-modal.js` | GUI Calibration tab | Begin / sample / store, plus quick 5-sample path |
-| `js/modals/calib-range-modal.js` | GUI Calibration tab | Begin, rotate, end |
+| `js/modals/calib-center-modal.js` | Center calibration wizard | Welcome, four corner steps, sample/store, quick calibrate |
+| `js/modals/calib-range-modal.js` | Range calibration wizard | Sampling banner, live sticks, progress, 15 s Done unlock |
 | `js/utils.js` `format_mac_from_view` | `protocol::feature::format_mac` | Six bytes reversed |
 
 ## Intentionally not ported (yet)
@@ -41,4 +43,5 @@ WebHID `sendFeatureReport(id, data)` sends `data` without the report ID. hidapi 
 - Full finetune UI (circularity editor); RAM read/write of the 12 values is present
 - Calibration history restore from `localStorage`
 - Multi-language UI. Original analytics (`the.al` / `ds4_a` / `ds4_l`) are omitted; this app makes no network requests.
+- Original web chrome around the calibration modals; the native wizard keeps the same steps and instruction text.
 - WebHID / browser connection flow

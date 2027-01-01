@@ -1,7 +1,7 @@
 //! Byte sequences taken from dualshock-tools.github.io controller JS.
 
 use dualshock_tools::device::Session;
-use dualshock_tools::hid::{collection_rank_parts, path_is_ds4_v2_usb};
+use dualshock_tools::hid::{collection_rank_parts, keep_latest_report, path_is_ds4_v2_usb};
 use dualshock_tools::mock::MockDevice;
 use dualshock_tools::protocol::calib::*;
 use dualshock_tools::protocol::feature::{alloc_feature, format_mac};
@@ -293,6 +293,65 @@ fn ds4_v2_usb_mi03_collection_ranks_first() {
     let other_dev = collection_rank_parts(PID_DS5, 0, 0x01, 0x05, "ds5");
     assert!(best < worse);
     assert!(best < other_dev);
+}
+
+#[test]
+fn keep_latest_report_discards_stale_hid_queue() {
+    let drained = keep_latest_report([vec![1, 0], vec![2, 0], vec![3, 9]]);
+    assert_eq!(drained, Some(vec![3, 9]));
+}
+
+#[test]
+fn ds4_usb_touchpad_matches_original_js_formula() {
+    // Original JS _parseTouchPoints at DS4 payload offset 34.
+    // hidapi USB report ID is byte 0, so touch data starts at raw[35].
+    let mut raw = vec![0u8; 64];
+    raw[0] = 0x01;
+    raw[35] = 0x05; // active, id 5
+    raw[36] = 0x10;
+    raw[37] = 0x32; // x = ((0x32 & 0x0F) << 8) | 0x10 = 528
+    raw[38] = 0x40; // y = (0x40 << 4) | (0x32 >> 4) = 1027
+    raw[39] = 0x8A; // finger 1 lifted, id 10
+    raw[40] = 0xFF;
+    raw[41] = 0xF1;
+    raw[42] = 0x20;
+    raw[7] = 0x02; // payload byte 6: touchpad click
+    let state = parse_input(Model::Ds4, &raw).unwrap();
+    assert!(state.touch[0].active);
+    assert_eq!(state.touch[0].id, 5);
+    assert_eq!(state.touch[0].x, 528);
+    assert_eq!(state.touch[0].y, 1027);
+    assert!(!state.touch[1].active);
+    assert_eq!(state.touch[1].id, 10);
+    assert_eq!(state.touch[1].x, 0x1FF);
+    assert_eq!(state.touch[1].y, (0x20 << 4) | 0x0F);
+    assert!(state.touchpad_clicked());
+}
+
+#[test]
+fn ds5_usb_touchpad_matches_original_js_formula() {
+    let mut raw = vec![0u8; 64];
+    raw[0] = 0x01;
+    // DS5 payload offset 32 -> raw index 33.
+    raw[33] = 0x01;
+    raw[34] = 0x00;
+    raw[35] = 0x07; // x = 0x700
+    raw[36] = 0x3A; // y = (0x3A << 4) | 0 = 928
+    raw[37] = 0x02;
+    raw[38] = 0x80;
+    raw[39] = 0x13; // x = ((0x13 & 0x0F) << 8) | 0x80 = 896
+    raw[40] = 0x2B; // y = (0x2B << 4) | 1 = 689
+    raw[10] = 0x02; // payload byte 9: touchpad click
+    let state = parse_input(Model::Ds5, &raw).unwrap();
+    assert!(state.touch[0].active);
+    assert_eq!(state.touch[0].id, 1);
+    assert_eq!(state.touch[0].x, 0x700);
+    assert_eq!(state.touch[0].y, 928);
+    assert!(state.touch[1].active);
+    assert_eq!(state.touch[1].id, 2);
+    assert_eq!(state.touch[1].x, 896);
+    assert_eq!(state.touch[1].y, 689);
+    assert!(state.pressed("touchpad"));
 }
 
 #[test]

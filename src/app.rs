@@ -1,13 +1,16 @@
+use crate::controller_view::ControllerView;
 use dualshock_tools::device::{Session, SessionInfo};
 use dualshock_tools::diag;
 use dualshock_tools::hid::{enumerate, open_detected, DetectedDevice, NativeDevice};
-use dualshock_tools::protocol::input::{parse_input, InputState, Link};
+use dualshock_tools::protocol::input::{parse_input, InputState, Link, TOUCH_RAW_H, TOUCH_RAW_W};
 use dualshock_tools::protocol::nvs::NvStatus;
 use dualshock_tools::protocol::Model;
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 enum Cmd {
@@ -40,10 +43,41 @@ enum Evt {
     Disconnected,
     Info(SessionInfo),
     Nv(NvStatus),
-    Input(InputState),
     Status(String),
     Error(String),
     Unsaved(bool),
+}
+
+struct LiveInput {
+    state: Mutex<InputState>,
+    seq: AtomicU64,
+}
+
+impl LiveInput {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(InputState::default()),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    fn store(&self, state: InputState) {
+        if let Ok(mut slot) = self.state.lock() {
+            *slot = state;
+        }
+        self.seq.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> InputState {
+        self.state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    fn clear(&self) {
+        self.store(InputState::default());
+    }
 }
 
 struct Worker {
@@ -51,11 +85,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn spawn(evt_tx: Sender<Evt>) -> Self {
+    fn spawn(evt_tx: Sender<Evt>, live: Arc<LiveInput>, ctx: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("hid-worker".into())
-            .spawn(move || worker_loop(rx, evt_tx))
+            .spawn(move || worker_loop(rx, evt_tx, live, ctx))
             .expect("hid worker");
         Self { tx }
     }
@@ -65,30 +99,33 @@ impl Worker {
     }
 }
 
-fn worker_loop(rx: Receiver<Cmd>, evt: Sender<Evt>) {
+fn worker_loop(rx: Receiver<Cmd>, evt: Sender<Evt>, live: Arc<LiveInput>, ctx: egui::Context) {
     let mut session: Option<Session<NativeDevice>> = None;
     loop {
-        // Drain commands, then poll input if connected.
-        match rx.recv_timeout(Duration::from_millis(8)) {
-            Ok(cmd) => handle_cmd(cmd, &mut session, &evt),
+        let wait_ms = if session.is_some() { 1 } else { 8 };
+        match rx.recv_timeout(Duration::from_millis(wait_ms)) {
+            Ok(cmd) => handle_cmd(cmd, &mut session, &evt, &live),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         while let Ok(cmd) = rx.try_recv() {
-            handle_cmd(cmd, &mut session, &evt);
+            handle_cmd(cmd, &mut session, &evt, &live);
         }
         if let Some(sess) = session.as_mut() {
-            match sess.transport.read_input(1) {
+            match sess.transport.read_latest_input(1) {
                 Ok(Some(raw)) => {
                     if let Some(state) = parse_input(sess.model, &raw) {
-                        let _ = evt.send(Evt::Input(state));
+                        live.store(state);
+                        ctx.request_repaint();
                     }
                 }
                 Ok(None) => {}
                 Err(e) => {
                     let _ = evt.send(Evt::Error(format!("Controller disconnected: {e}")));
                     session = None;
+                    live.clear();
                     let _ = evt.send(Evt::Disconnected);
+                    ctx.request_repaint();
                 }
             }
         }
@@ -113,11 +150,15 @@ fn detect_usb_link(native: &NativeDevice) -> bool {
             }
         }
     }
-    // No report yet: USB is the required path for the first hardware test.
     true
 }
 
-fn handle_cmd(cmd: Cmd, session: &mut Option<Session<NativeDevice>>, evt: &Sender<Evt>) {
+fn handle_cmd(
+    cmd: Cmd,
+    session: &mut Option<Session<NativeDevice>>,
+    evt: &Sender<Evt>,
+    live: &LiveInput,
+) {
     let result = match cmd {
         Cmd::Refresh => {
             match enumerate() {
@@ -137,9 +178,6 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session<NativeDevice>>, evt: &Sende
             ));
             match open_detected(&dev) {
                 Ok(native) => {
-                    // First input report tells USB vs Bluetooth, matching the original
-                    // `reportLen != 63` check (WebHID USB payload is 63 bytes).
-                    // DS4 v2 USB hidapi reports are 64 bytes including report ID 0x01.
                     let usb = detect_usb_link(&native);
                     let mut sess = Session::new(native, dev.model, dev.pid, usb);
                     if !usb {
@@ -176,6 +214,7 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session<NativeDevice>>, evt: &Sende
         }
         Cmd::Disconnect => {
             *session = None;
+            live.clear();
             let _ = evt.send(Evt::Disconnected);
             return;
         }
@@ -196,8 +235,12 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session<NativeDevice>>, evt: &Sende
             let _ = evt.send(Evt::Nv(nv));
             "NVS status updated".into()
         }),
-        Cmd::CenterBegin => sess.calibrate_center_begin().map(|_| "Center calibration started. Leave sticks untouched.".into()),
-        Cmd::CenterSample => sess.calibrate_center_sample().map(|_| "Center sample stored in RAM.".into()),
+        Cmd::CenterBegin => sess
+            .calibrate_center_begin()
+            .map(|_| "Center calibration started.".into()),
+        Cmd::CenterSample => sess
+            .calibrate_center_sample()
+            .map(|_| "Center sample stored in RAM.".into()),
         Cmd::CenterEnd => sess.calibrate_center_end().map(|_| {
             let _ = evt.send(Evt::Unsaved(true));
             "Center calibration written to RAM. Unplug to revert, or save permanently.".into()
@@ -206,7 +249,9 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session<NativeDevice>>, evt: &Sende
             let _ = evt.send(Evt::Unsaved(true));
             "Quick center calibration written to RAM. Unplug to revert, or save permanently.".into()
         }),
-        Cmd::RangeBegin => sess.calibrate_range_begin().map(|_| "Range calibration started. Rotate both sticks fully.".into()),
+        Cmd::RangeBegin => sess
+            .calibrate_range_begin()
+            .map(|_| "Range calibration started. The controller is sampling data.".into()),
         Cmd::RangeEnd => sess.calibrate_range_end().map(|_| {
             let _ = evt.send(Evt::Unsaved(true));
             "Range calibration written to RAM. Unplug to revert, or save permanently.".into()
@@ -230,7 +275,9 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session<NativeDevice>>, evt: &Sende
             }
             "NVS locked.".into()
         }),
-        Cmd::Reset => sess.reset().map(|_| "Reset command sent. Reconnect the controller.".into()),
+        Cmd::Reset => sess
+            .reset()
+            .map(|_| "Reset command sent. Reconnect the controller.".into()),
         Cmd::WriteFinetune(data) => sess.write_finetune_values(&data).map(|_| {
             let _ = evt.send(Evt::Unsaved(true));
             "Finetune values written to RAM.".into()
@@ -262,14 +309,167 @@ enum Confirm {
     SavePermanent,
     NvsUnlock,
     Reset,
-    CenterStart,
-    RangeStart,
     Finetune,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WizardKind {
+    Center,
+    Range,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WizardPhase {
+    Welcome,
+    Busy,
+    Step,
+    Sampling,
+    Success,
+    Failure,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingCalib {
+    None,
+    CenterBegin,
+    CenterSample,
+    CenterSampleThenEnd,
+    CenterEnd,
+    QuickCenter,
+    RangeBegin,
+    RangeEnd,
+}
+
+struct CalibWizard {
+    kind: WizardKind,
+    phase: WizardPhase,
+    /// Center: 0 welcome, 1-4 corner steps, 5 completed.
+    step: u8,
+    pending: PendingCalib,
+    message: String,
+    started_write: bool,
+    range_started: Option<Instant>,
+    left_bins: [bool; 36],
+    right_bins: [bool; 36],
+    left_cycles: u8,
+    right_cycles: u8,
+}
+
+impl CalibWizard {
+    fn center() -> Self {
+        Self {
+            kind: WizardKind::Center,
+            phase: WizardPhase::Welcome,
+            step: 0,
+            pending: PendingCalib::None,
+            message: String::new(),
+            started_write: false,
+            range_started: None,
+            left_bins: [false; 36],
+            right_bins: [false; 36],
+            left_cycles: 0,
+            right_cycles: 0,
+        }
+    }
+
+    fn range() -> Self {
+        Self {
+            kind: WizardKind::Range,
+            phase: WizardPhase::Welcome,
+            step: 0,
+            pending: PendingCalib::None,
+            message: String::new(),
+            started_write: false,
+            range_started: None,
+            left_bins: [false; 36],
+            right_bins: [false; 36],
+            left_cycles: 0,
+            right_cycles: 0,
+        }
+    }
+
+    fn active(&self) -> bool {
+        true
+    }
+
+    fn title(&self) -> &'static str {
+        match (self.kind, self.phase) {
+            (WizardKind::Center, WizardPhase::Welcome) => "Stick center calibration",
+            (WizardKind::Center, WizardPhase::Success) => "Stick center calibration",
+            (WizardKind::Center, _) => "Calibration in progress",
+            (WizardKind::Range, _) => "Range calibration",
+        }
+    }
+
+    fn center_instruction(&self) -> &'static str {
+        match self.step {
+            0 => "Welcome to the stick center-calibration wizard!",
+            1 => "Please move both sticks to the top-left corner and release them.",
+            2 => "Please move both sticks to the top-right corner and release them.",
+            3 => "Please move both sticks to the bottom-left corner and release them.",
+            4 => "Please move both sticks to the bottom-right corner and release them.",
+            _ => "Calibration completed successfully!",
+        }
+    }
+
+    fn range_progress(&self) -> f32 {
+        let left_fill = self.left_bins.iter().filter(|b| **b).count() as f32 / 36.0;
+        let right_fill = self.right_bins.iter().filter(|b| **b).count() as f32 / 36.0;
+        let left = (self.left_cycles.min(4) as f32 / 4.0) * 50.0 + left_fill * (50.0 / 4.0);
+        let right = (self.right_cycles.min(4) as f32 / 4.0) * 50.0 + right_fill * (50.0 / 4.0);
+        (left.min(50.0) + right.min(50.0)).min(100.0)
+    }
+
+    fn observe_sticks(&mut self, input: &InputState) {
+        observe_stick(&mut self.left_bins, &mut self.left_cycles, input.left.x, input.left.y);
+        observe_stick(
+            &mut self.right_bins,
+            &mut self.right_cycles,
+            input.right.x,
+            input.right.y,
+        );
+    }
+
+    fn range_done_unlocked(&self) -> bool {
+        if self.range_progress() >= 100.0 {
+            return true;
+        }
+        self.range_started
+            .map(|t| t.elapsed() >= Duration::from_secs(15))
+            .unwrap_or(false)
+    }
+
+    fn range_seconds_left(&self) -> u64 {
+        let Some(start) = self.range_started else {
+            return 15;
+        };
+        15u64.saturating_sub(start.elapsed().as_secs())
+    }
+}
+
+fn observe_stick(bins: &mut [bool; 36], cycles: &mut u8, x: f32, y: f32) {
+    let mag = (x * x + y * y).sqrt();
+    if mag < 0.80 {
+        return;
+    }
+    let mut ang = y.atan2(x);
+    if ang < 0.0 {
+        ang += std::f32::consts::TAU;
+    }
+    let idx = ((ang / std::f32::consts::TAU) * 36.0).floor() as usize % 36;
+    bins[idx] = true;
+    let filled = bins.iter().filter(|b| **b).count();
+    if filled as f32 / 36.0 >= 0.95 {
+        *cycles = cycles.saturating_add(1);
+        *bins = [false; 36];
+    }
 }
 
 pub struct DualSenseApp {
     worker: Worker,
     evt_rx: Receiver<Evt>,
+    live: Arc<LiveInput>,
     devices: Vec<DetectedDevice>,
     selected: usize,
     connected: bool,
@@ -285,21 +485,24 @@ pub struct DualSenseApp {
     tab: Tab,
     confirm: Confirm,
     confirm_checked: bool,
-    center_step: u8,
-    range_active: bool,
+    wizard: Option<CalibWizard>,
     finetune_edit: [u16; 12],
     show_extra: bool,
+    controller_view: ControllerView,
+    wizard_view: ControllerView,
 }
 
 impl DualSenseApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let (evt_tx, evt_rx) = mpsc::channel();
-        let worker = Worker::spawn(evt_tx);
+        let live = Arc::new(LiveInput::new());
+        let worker = Worker::spawn(evt_tx, live.clone(), cc.egui_ctx.clone());
         worker.send(Cmd::Refresh);
         Self {
             worker,
             evt_rx,
+            live,
             devices: Vec::new(),
             selected: 0,
             connected: false,
@@ -315,14 +518,25 @@ impl DualSenseApp {
             tab: Tab::Live,
             confirm: Confirm::None,
             confirm_checked: false,
-            center_step: 0,
-            range_active: false,
+            wizard: None,
             finetune_edit: [0; 12],
             show_extra: false,
+            controller_view: ControllerView::default(),
+            wizard_view: ControllerView::default(),
         }
     }
 
+    fn calibrating(&self) -> bool {
+        self.wizard.as_ref().map(|w| w.active()).unwrap_or(false)
+    }
+
     fn poll(&mut self) {
+        self.input = self.live.snapshot();
+        if let Some(wiz) = self.wizard.as_mut() {
+            if wiz.kind == WizardKind::Range && wiz.phase == WizardPhase::Sampling {
+                wiz.observe_sticks(&self.input);
+            }
+        }
         while let Ok(evt) = self.evt_rx.try_recv() {
             match evt {
                 Evt::Devices(list) => {
@@ -354,8 +568,11 @@ impl DualSenseApp {
                     self.nv = None;
                     self.model = None;
                     self.unsaved = false;
-                    self.center_step = 0;
-                    self.range_active = false;
+                    if let Some(wiz) = self.wizard.as_mut() {
+                        wiz.phase = WizardPhase::Failure;
+                        wiz.pending = PendingCalib::None;
+                        wiz.message = "Controller disconnected during calibration.".into();
+                    }
                     self.status = "Disconnected.".into();
                 }
                 Evt::Info(info) => {
@@ -368,14 +585,72 @@ impl DualSenseApp {
                     self.info = Some(info);
                 }
                 Evt::Nv(nv) => self.nv = Some(nv),
-                Evt::Input(state) => self.input = state,
                 Evt::Status(s) => {
-                    self.status = s;
+                    self.status = s.clone();
                     self.error = None;
+                    self.on_calib_status(true, s);
                 }
-                Evt::Error(e) => self.error = Some(e),
+                Evt::Error(e) => {
+                    self.error = Some(e.clone());
+                    self.on_calib_status(false, e);
+                }
                 Evt::Unsaved(v) => self.unsaved = v,
             }
+        }
+    }
+
+    fn on_calib_status(&mut self, ok: bool, message: String) {
+        let Some(wiz) = self.wizard.as_mut() else {
+            return;
+        };
+        if wiz.pending == PendingCalib::None {
+            return;
+        }
+        if !ok {
+            wiz.phase = WizardPhase::Failure;
+            wiz.pending = PendingCalib::None;
+            wiz.message = message;
+            return;
+        }
+        match wiz.pending {
+            PendingCalib::CenterBegin => {
+                wiz.pending = PendingCalib::None;
+                wiz.phase = WizardPhase::Step;
+                wiz.step = 1;
+                wiz.started_write = true;
+                wiz.message = "When the sticks are back in the center, press Continue.".into();
+            }
+            PendingCalib::CenterSample => {
+                wiz.pending = PendingCalib::None;
+                wiz.phase = WizardPhase::Step;
+                wiz.step = wiz.step.saturating_add(1);
+                wiz.message = "When the sticks are back in the center, press Continue.".into();
+            }
+            PendingCalib::CenterSampleThenEnd => {
+                wiz.pending = PendingCalib::CenterEnd;
+                self.worker.send(Cmd::CenterEnd);
+                wiz.phase = WizardPhase::Busy;
+                wiz.message = "Storing calibration...".into();
+            }
+            PendingCalib::CenterEnd | PendingCalib::QuickCenter => {
+                wiz.pending = PendingCalib::None;
+                wiz.phase = WizardPhase::Success;
+                wiz.step = 5;
+                wiz.message = "Calibration completed successfully! Have a nice day :)".into();
+            }
+            PendingCalib::RangeBegin => {
+                wiz.pending = PendingCalib::None;
+                wiz.phase = WizardPhase::Sampling;
+                wiz.started_write = true;
+                wiz.range_started = Some(Instant::now());
+                wiz.message = "The controller is now sampling data!".into();
+            }
+            PendingCalib::RangeEnd => {
+                wiz.pending = PendingCalib::None;
+                wiz.phase = WizardPhase::Success;
+                wiz.message = "Range calibration completed. Changes are in RAM only.".into();
+            }
+            PendingCalib::None => {}
         }
     }
 
@@ -393,47 +668,61 @@ impl DualSenseApp {
 impl eframe::App for DualSenseApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
-        ctx.request_repaint_after(Duration::from_millis(16));
+        if self.connected {
+            ctx.request_repaint_after(Duration::from_millis(8));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+
+        let locked = self.calibrating();
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("DualShock Tools");
-                ui.label(RichText::new("native Windows").weak());
-                ui.separator();
-                if ui.button("Refresh").clicked() {
-                    self.worker.send(Cmd::Refresh);
-                }
-                if !self.connected {
-                    egui::ComboBox::from_id_salt("devs")
-                        .selected_text(self.devices.get(self.selected).map(|d| {
-                            format!(
-                                "{} [{:04X}:{:04X}]",
-                                d.model.display_name(d.pid),
-                                d.vid,
-                                d.pid
-                            )
-                        }).unwrap_or_else(|| "No device".into()))
-                        .show_ui(ui, |ui| {
-                            for (i, d) in self.devices.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut self.selected,
-                                    i,
-                                    format!("{}  {}", d.model.display_name(d.pid), d.path),
-                                );
-                            }
-                        });
-                    if ui
-                        .add_enabled(!self.devices.is_empty(), egui::Button::new("Connect"))
-                        .clicked()
-                    {
-                        if let Some(dev) = self.devices.get(self.selected).cloned() {
-                            self.worker.send(Cmd::Connect(dev));
-                        }
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("DualShock Tools");
+                    ui.label(RichText::new("native Windows").weak());
+                    ui.separator();
+                    if ui.button("Refresh").clicked() {
+                        self.worker.send(Cmd::Refresh);
                     }
-                } else if ui.button("Disconnect").clicked() {
-                    self.worker.send(Cmd::Disconnect);
-                }
+                    if !self.connected {
+                        egui::ComboBox::from_id_salt("devs")
+                            .selected_text(self.devices.get(self.selected).map(|d| {
+                                format!(
+                                    "{} [{:04X}:{:04X}]",
+                                    d.model.display_name(d.pid),
+                                    d.vid,
+                                    d.pid
+                                )
+                            }).unwrap_or_else(|| "No device".into()))
+                            .show_ui(ui, |ui| {
+                                for (i, d) in self.devices.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut self.selected,
+                                        i,
+                                        format!("{}  {}", d.model.display_name(d.pid), d.path),
+                                    );
+                                }
+                            });
+                        if ui
+                            .add_enabled(!self.devices.is_empty(), egui::Button::new("Connect"))
+                            .clicked()
+                        {
+                            if let Some(dev) = self.devices.get(self.selected).cloned() {
+                                self.worker.send(Cmd::Connect(dev));
+                            }
+                        }
+                    } else if ui.button("Disconnect").clicked() {
+                        self.worker.send(Cmd::Disconnect);
+                    }
+                });
             });
+            if locked {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    "Calibration is running. Other controls are disabled until it finishes or you cancel.",
+                );
+            }
             if self.connected {
                 ui.horizontal(|ui| {
                     ui.label(&self.device_name);
@@ -466,11 +755,13 @@ impl eframe::App for DualSenseApp {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Live, "Live input");
-                ui.selectable_value(&mut self.tab, Tab::Info, "Controller info");
-                ui.selectable_value(&mut self.tab, Tab::Calibrate, "Calibration");
-                ui.selectable_value(&mut self.tab, Tab::Advanced, "Advanced");
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.tab, Tab::Live, "Live input");
+                    ui.selectable_value(&mut self.tab, Tab::Info, "Controller info");
+                    ui.selectable_value(&mut self.tab, Tab::Calibrate, "Calibration");
+                    ui.selectable_value(&mut self.tab, Tab::Advanced, "Advanced");
+                });
             });
             ui.separator();
             match self.tab {
@@ -482,6 +773,7 @@ impl eframe::App for DualSenseApp {
         });
 
         self.ui_confirm(ctx);
+        self.ui_wizard(ctx);
     }
 }
 
@@ -490,6 +782,9 @@ impl DualSenseApp {
         if !self.connected {
             ui.label("Connect a controller to see live sticks and buttons.");
             return;
+        }
+        if let Some(model) = self.model {
+            self.controller_view.show(ui, model, &self.input);
         }
         ui.horizontal(|ui| {
             draw_stick(ui, "Left", self.input.left.x, self.input.left.y);
@@ -516,6 +811,7 @@ impl DualSenseApp {
                 ui.label(text);
             }
         });
+        self.ui_touchpad(ui);
         if self.model.map(|m| m.is_edge()).unwrap_or(false) {
             ui.label(format!(
                 "Trigger stops  L2={}  R2={}",
@@ -539,12 +835,49 @@ impl DualSenseApp {
         ui.label(RichText::new(link).weak());
     }
 
-    fn ui_info(&mut self, ui: &mut egui::Ui) {
+    fn ui_touchpad(&self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.heading("Touchpad");
+        let click = self.input.touchpad_clicked();
+        ui.label(format!(
+            "Click: {}",
+            if click { "pressed" } else { "released" }
+        ));
         ui.horizontal(|ui| {
-            if ui.add_enabled(self.connected, egui::Button::new("Reload info")).clicked() {
-                self.worker.send(Cmd::ReadInfo);
-            }
-            ui.checkbox(&mut self.show_extra, "Show extra fields");
+            draw_touchpad(ui, &self.input);
+            ui.vertical(|ui| {
+                for (i, pt) in self.input.touch.iter().enumerate() {
+                    if pt.active {
+                        ui.label(format!(
+                            "Finger {}: active  id {}  x {}  y {}",
+                            i + 1,
+                            pt.id,
+                            pt.x,
+                            pt.y
+                        ));
+                    } else {
+                        ui.label(format!("Finger {}: inactive", i + 1));
+                    }
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "Raw range 0–{} × 0–{}",
+                        TOUCH_RAW_W, TOUCH_RAW_H
+                    ))
+                    .weak(),
+                );
+            });
+        });
+    }
+
+    fn ui_info(&mut self, ui: &mut egui::Ui) {
+        ui.add_enabled_ui(!self.calibrating(), |ui| {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(self.connected, egui::Button::new("Reload info")).clicked() {
+                    self.worker.send(Cmd::ReadInfo);
+                }
+                ui.checkbox(&mut self.show_extra, "Show extra fields");
+            });
         });
         let Some(info) = &self.info else {
             ui.label("No info loaded.");
@@ -585,57 +918,28 @@ impl DualSenseApp {
         if !self.usb && self.connected {
             ui.colored_label(Color32::YELLOW, "Bluetooth is live-view only. Plug in USB to calibrate.");
         }
-        let allowed = self.writes_allowed();
+        let allowed = self.writes_allowed() && !self.calibrating();
         ui.add_enabled_ui(allowed, |ui| {
             ui.group(|ui| {
                 ui.heading("Stick center");
-                ui.label("Leave both sticks untouched. Sample several times, then store.");
-                ui.horizontal(|ui| {
-                    if ui.button("Start center calibration").clicked() {
-                        self.confirm = Confirm::CenterStart;
-                        self.confirm_checked = false;
-                    }
-                    if ui
-                        .add_enabled(self.center_step > 0, egui::Button::new("Sample"))
-                        .clicked()
-                    {
-                        self.worker.send(Cmd::CenterSample);
-                        self.center_step = self.center_step.saturating_add(1);
-                    }
-                    if ui
-                        .add_enabled(self.center_step > 0, egui::Button::new("Store in RAM"))
-                        .clicked()
-                    {
-                        self.worker.send(Cmd::CenterEnd);
-                        self.center_step = 0;
-                    }
-                    if ui.button("Quick center (DS5 default)").clicked() {
-                        self.confirm = Confirm::CenterStart;
-                        self.confirm_checked = false;
-                        self.center_step = 255;
-                    }
-                });
+                ui.label("Opens the center-calibration wizard: four stick-release steps, then store in RAM.");
+                if ui.button("Open center calibration wizard").clicked() {
+                    self.wizard = Some(CalibWizard::center());
+                    self.tab = Tab::Calibrate;
+                }
             });
             ui.group(|ui| {
                 ui.heading("Stick range");
-                ui.label("After Start, rotate each stick slowly around the rim in both directions, then Finish.");
-                ui.horizontal(|ui| {
-                    if ui.button("Start range calibration").clicked() {
-                        self.confirm = Confirm::RangeStart;
-                        self.confirm_checked = false;
-                    }
-                    if ui
-                        .add_enabled(self.range_active, egui::Button::new("Finish range"))
-                        .clicked()
-                    {
-                        self.worker.send(Cmd::RangeEnd);
-                        self.range_active = false;
-                    }
-                });
+                ui.label("Opens the range-calibration wizard. Rotate each stick around the rim while the controller samples.");
+                if ui.button("Open range calibration wizard").clicked() {
+                    self.wizard = Some(CalibWizard::range());
+                    self.tab = Tab::Calibrate;
+                }
             });
             ui.group(|ui| {
                 ui.heading("Save permanently");
                 ui.label("This unlocks NVS and locks it again, matching the original Save changes action.");
+                ui.label("Calibration results stay temporary (RAM) until you save. Unplug to discard RAM changes.");
                 if ui
                     .add_enabled(self.unsaved, egui::Button::new("Save changes permanently"))
                     .clicked()
@@ -646,65 +950,66 @@ impl DualSenseApp {
             });
         });
         if self.model.map(|m| m.supports_finetune()).unwrap_or(false) {
-            ui.group(|ui| {
-                ui.heading("Finetune (RAM)");
-                ui.label("Twelve little-endian values: LL LT RL RT LR LB RR RB LX LY RX RY");
-                ui.horizontal_wrapped(|ui| {
-                    for (i, v) in self.finetune_edit.iter_mut().enumerate() {
-                        ui.add(egui::DragValue::new(v).prefix(format!("{i}:")));
+            ui.add_enabled_ui(allowed, |ui| {
+                ui.group(|ui| {
+                    ui.heading("Finetune (RAM)");
+                    ui.label("Twelve little-endian values: LL LT RL RT LR LB RR RB LX LY RX RY");
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, v) in self.finetune_edit.iter_mut().enumerate() {
+                            ui.add(egui::DragValue::new(v).prefix(format!("{i}:")));
+                        }
+                    });
+                    if ui.button("Write finetune to RAM").clicked() {
+                        self.confirm = Confirm::Finetune;
+                        self.confirm_checked = false;
                     }
                 });
-                if ui
-                    .add_enabled(allowed, egui::Button::new("Write finetune to RAM"))
-                    .clicked()
-                {
-                    self.confirm = Confirm::Finetune;
-                    self.confirm_checked = false;
-                }
             });
         }
     }
 
     fn ui_advanced(&mut self, ui: &mut egui::Ui) {
-        ui.label("These commands match the original debug buttons. Permanent writes need confirmation.");
-        ui.horizontal(|ui| {
-            if ui.add_enabled(self.connected, egui::Button::new("Query NVS status")).clicked() {
-                self.worker.send(Cmd::QueryNv);
-            }
-            if ui
-                .add_enabled(self.writes_allowed(), egui::Button::new("NVS unlock"))
-                .clicked()
-            {
-                self.confirm = Confirm::NvsUnlock;
-                self.confirm_checked = false;
-            }
-            if ui
-                .add_enabled(self.writes_allowed(), egui::Button::new("NVS lock"))
-                .clicked()
-            {
-                self.worker.send(Cmd::NvsLock);
-            }
-            if ui
-                .add_enabled(self.writes_allowed(), egui::Button::new("Reboot controller"))
-                .clicked()
-            {
-                self.confirm = Confirm::Reset;
-                self.confirm_checked = false;
+        ui.add_enabled_ui(!self.calibrating(), |ui| {
+            ui.label("These commands match the original debug buttons. Permanent writes need confirmation.");
+            ui.horizontal(|ui| {
+                if ui.add_enabled(self.connected, egui::Button::new("Query NVS status")).clicked() {
+                    self.worker.send(Cmd::QueryNv);
+                }
+                if ui
+                    .add_enabled(self.writes_allowed(), egui::Button::new("NVS unlock"))
+                    .clicked()
+                {
+                    self.confirm = Confirm::NvsUnlock;
+                    self.confirm_checked = false;
+                }
+                if ui
+                    .add_enabled(self.writes_allowed(), egui::Button::new("NVS lock"))
+                    .clicked()
+                {
+                    self.worker.send(Cmd::NvsLock);
+                }
+                if ui
+                    .add_enabled(self.writes_allowed(), egui::Button::new("Reboot controller"))
+                    .clicked()
+                {
+                    self.confirm = Confirm::Reset;
+                    self.confirm_checked = false;
+                }
+            });
+            if let Some(nv) = &self.nv {
+                ui.label(format!(
+                    "NVS {}  locked={:?}  code={}  raw={:?}",
+                    nv.label(),
+                    nv.locked,
+                    nv.code,
+                    nv.raw
+                ));
             }
         });
-        if let Some(nv) = &self.nv {
-            ui.label(format!(
-                "NVS {}  locked={:?}  code={}  raw={:?}",
-                nv.label(),
-                nv.locked,
-                nv.code,
-                nv.raw
-            ));
-        }
     }
 
     fn ui_confirm(&mut self, ctx: &egui::Context) {
-        if self.confirm == Confirm::None {
+        if self.confirm == Confirm::None || self.calibrating() {
             return;
         }
         let (title, body, permanent) = match self.confirm {
@@ -721,16 +1026,6 @@ impl DualSenseApp {
             Confirm::Reset => (
                 "Reboot controller?",
                 "Unsaved RAM calibration will be lost.",
-                false,
-            ),
-            Confirm::CenterStart => (
-                "Start center calibration?",
-                "This starts a factory calibration command. Results stay in RAM until you save permanently. Leave sticks untouched.",
-                false,
-            ),
-            Confirm::RangeStart => (
-                "Start range calibration?",
-                "Rotate sticks fully around the rim before finishing. Results stay in RAM until you save permanently.",
                 false,
             ),
             Confirm::Finetune => (
@@ -766,19 +1061,6 @@ impl DualSenseApp {
                             Confirm::SavePermanent => self.worker.send(Cmd::SavePermanent),
                             Confirm::NvsUnlock => self.worker.send(Cmd::NvsUnlock),
                             Confirm::Reset => self.worker.send(Cmd::Reset),
-                            Confirm::CenterStart => {
-                                if self.center_step == 255 {
-                                    self.worker.send(Cmd::QuickCenter);
-                                    self.center_step = 0;
-                                } else {
-                                    self.worker.send(Cmd::CenterBegin);
-                                    self.center_step = 1;
-                                }
-                            }
-                            Confirm::RangeStart => {
-                                self.worker.send(Cmd::RangeBegin);
-                                self.range_active = true;
-                            }
                             Confirm::Finetune => {
                                 self.worker.send(Cmd::WriteFinetune(self.finetune_edit));
                             }
@@ -788,6 +1070,259 @@ impl DualSenseApp {
                     }
                 });
             });
+    }
+
+    fn ui_wizard(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.wizard.as_ref().map(|w| w.kind) else {
+            return;
+        };
+        let title = self.wizard.as_ref().map(|w| w.title()).unwrap_or("Calibration");
+        let mut close = false;
+        let mut start_center = false;
+        let mut start_quick = false;
+        let mut continue_center = false;
+        let mut start_range = false;
+        let mut finish_range = false;
+        let mut cancel = false;
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(720.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let wiz = self.wizard.as_ref().unwrap();
+                ui.colored_label(Color32::LIGHT_BLUE, RichText::new(wiz.title()).heading());
+                ui.label("These changes are temporary (RAM). They are not saved permanently until you use Save changes permanently. Unplug to revert RAM changes.");
+                ui.separator();
+
+                match wiz.kind {
+                    WizardKind::Center => {
+                        let step_label = match wiz.phase {
+                            WizardPhase::Welcome => "Welcome".to_string(),
+                            WizardPhase::Success => "Completed".to_string(),
+                            WizardPhase::Failure => "Failed".to_string(),
+                            WizardPhase::Cancelled => "Cancelled".to_string(),
+                            _ => format!("Step {} of 4", wiz.step.max(1).min(4)),
+                        };
+                        ui.label(RichText::new(step_label).strong());
+                        let progress = match wiz.phase {
+                            WizardPhase::Welcome => 0.0,
+                            WizardPhase::Success => 1.0,
+                            _ => (wiz.step.min(4) as f32) / 4.0,
+                        };
+                        ui.add(egui::ProgressBar::new(progress).show_percentage());
+                        ui.add_space(6.0);
+                        match wiz.phase {
+                            WizardPhase::Welcome => {
+                                ui.label("This tool will guide you in re-centering the analog sticks of your controller. It consists of four steps: you will be asked to move both sticks in a direction and release them.");
+                                ui.label("Press Start to begin calibration. You can cancel before or during the wizard. If you cancel after Start, unplug the controller to discard any partial RAM calibration.");
+                                ui.label(RichText::new("Press Start to begin calibration.").strong());
+                            }
+                            WizardPhase::Busy => {
+                                ui.label(&wiz.message);
+                                ui.spinner();
+                            }
+                            WizardPhase::Step => {
+                                ui.label(RichText::new(wiz.center_instruction()).strong());
+                                ui.label("When the sticks are back in the center, press Continue.");
+                            }
+                            WizardPhase::Success => {
+                                ui.colored_label(Color32::LIGHT_GREEN, "Calibration completed successfully!");
+                                ui.label("Have a nice day :)");
+                                ui.label("Result: success. Stored in RAM only, not flash.");
+                            }
+                            WizardPhase::Failure => {
+                                ui.colored_label(Color32::LIGHT_RED, "Calibration failed.");
+                                ui.label(&wiz.message);
+                                ui.label("Result: failure. Unplug the controller if a partial RAM calibration may have started.");
+                            }
+                            WizardPhase::Cancelled => {
+                                ui.colored_label(Color32::YELLOW, "Calibration cancelled.");
+                                ui.label("If calibration had already started, unplug the controller to revert RAM changes.");
+                            }
+                            WizardPhase::Sampling => {}
+                        }
+                    }
+                    WizardKind::Range => {
+                        ui.label(RichText::new("Step 1 of 1").strong());
+                        match wiz.phase {
+                            WizardPhase::Welcome => {
+                                ui.label("Range calibration measures the full stick travel.");
+                                ui.label("After Start, rotate the sticks slowly at least 2 times in one direction and 2 times in the other direction to cover the whole range.");
+                                ui.label("Changes stay in RAM until you save permanently.");
+                            }
+                            WizardPhase::Busy => {
+                                ui.label(&wiz.message);
+                                ui.spinner();
+                            }
+                            WizardPhase::Sampling => {
+                                ui.colored_label(Color32::YELLOW, RichText::new("The controller is now sampling data!").strong());
+                                ui.label("Rotate the sticks slowly at least 2 times in one direction and 2 times in the other direction to cover the whole range.");
+                                let progress = wiz.range_progress() / 100.0;
+                                ui.add(egui::ProgressBar::new(progress).show_percentage());
+                                ui.label(format!(
+                                    "Progress: {:.0}% (L:{}/4, R:{}/4)",
+                                    wiz.range_progress(),
+                                    wiz.left_cycles.min(4),
+                                    wiz.right_cycles.min(4)
+                                ));
+                                ui.label("Keep rotating the sticks even if you see no progress!");
+                                if !wiz.range_done_unlocked() {
+                                    ui.label(format!(
+                                        "The Done button will unlock after at most 15 seconds ({} s left). If you press Done without rotating the sticks, the calibration will be incomplete and you will need to repeat it.",
+                                        wiz.range_seconds_left()
+                                    ));
+                                }
+                            }
+                            WizardPhase::Success => {
+                                ui.colored_label(Color32::LIGHT_GREEN, "Range calibration completed successfully!");
+                                ui.label("Result: success. Stored in RAM only, not flash.");
+                            }
+                            WizardPhase::Failure => {
+                                ui.colored_label(Color32::LIGHT_RED, "Range calibration failed.");
+                                ui.label(&wiz.message);
+                            }
+                            WizardPhase::Cancelled => {
+                                ui.colored_label(Color32::YELLOW, "Range calibration cancelled.");
+                                ui.label("Unplug the controller to revert RAM changes if sampling had started.");
+                            }
+                            WizardPhase::Step => {}
+                        }
+                    }
+                }
+
+                ui.separator();
+                ui.label("Live sticks");
+                ui.horizontal(|ui| {
+                    draw_stick(ui, "Left", self.input.left.x, self.input.left.y);
+                    if self.model.map(|m| m.stick_count() == 2).unwrap_or(true) {
+                        draw_stick(ui, "Right", self.input.right.x, self.input.right.y);
+                    }
+                    ui.vertical(|ui| {
+                        ui.monospace(format!("LX: {:+.2}", self.input.left.x));
+                        ui.monospace(format!("LY: {:+.2}", self.input.left.y));
+                        ui.monospace(format!("RX: {:+.2}", self.input.right.x));
+                        ui.monospace(format!("RY: {:+.2}", self.input.right.y));
+                    });
+                });
+                if let Some(model) = self.model {
+                    self.wizard_view.show(ui, model, &self.input);
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let phase = self.wizard.as_ref().unwrap().phase;
+                    let pending = self.wizard.as_ref().unwrap().pending;
+                    let busy = phase == WizardPhase::Busy || pending != PendingCalib::None;
+                    if matches!(phase, WizardPhase::Welcome | WizardPhase::Step | WizardPhase::Sampling | WizardPhase::Busy) {
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    }
+                    match (kind, phase) {
+                        (WizardKind::Center, WizardPhase::Welcome) => {
+                            if ui.add_enabled(!busy && self.writes_allowed(), egui::Button::new("Quick calibrate")).clicked() {
+                                start_quick = true;
+                            }
+                            if ui.add_enabled(!busy && self.writes_allowed(), egui::Button::new("Start")).clicked() {
+                                start_center = true;
+                            }
+                        }
+                        (WizardKind::Center, WizardPhase::Step) => {
+                            if ui.add_enabled(!busy, egui::Button::new("Continue")).clicked() {
+                                continue_center = true;
+                            }
+                        }
+                        (WizardKind::Range, WizardPhase::Welcome) => {
+                            if ui.add_enabled(!busy && self.writes_allowed(), egui::Button::new("Start")).clicked() {
+                                start_range = true;
+                            }
+                        }
+                        (WizardKind::Range, WizardPhase::Sampling) => {
+                            let unlocked = self.wizard.as_ref().unwrap().range_done_unlocked();
+                            let label = if unlocked {
+                                "Done".to_string()
+                            } else {
+                                format!("Done ({})", self.wizard.as_ref().unwrap().range_seconds_left())
+                            };
+                            if ui.add_enabled(!busy && unlocked, egui::Button::new(label)).clicked() {
+                                finish_range = true;
+                            }
+                        }
+                        (_, WizardPhase::Success | WizardPhase::Failure | WizardPhase::Cancelled) => {
+                            if ui.button("Close").clicked() {
+                                close = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            });
+
+        if start_center {
+            if let Some(wiz) = self.wizard.as_mut() {
+                wiz.phase = WizardPhase::Busy;
+                wiz.pending = PendingCalib::CenterBegin;
+                wiz.message = "Initializing...".into();
+            }
+            self.worker.send(Cmd::CenterBegin);
+        }
+        if start_quick {
+            if let Some(wiz) = self.wizard.as_mut() {
+                wiz.phase = WizardPhase::Busy;
+                wiz.pending = PendingCalib::QuickCenter;
+                wiz.message = "Recentering the controller sticks. Please do not close this window and do not disconnect your controller.".into();
+            }
+            self.worker.send(Cmd::QuickCenter);
+        }
+        if continue_center {
+            let step = self.wizard.as_ref().map(|w| w.step).unwrap_or(0);
+            if let Some(wiz) = self.wizard.as_mut() {
+                wiz.phase = WizardPhase::Busy;
+                wiz.message = "Sampling...".into();
+                if step >= 4 {
+                    wiz.pending = PendingCalib::CenterSampleThenEnd;
+                } else {
+                    wiz.pending = PendingCalib::CenterSample;
+                }
+            }
+            self.worker.send(Cmd::CenterSample);
+        }
+        if start_range {
+            if let Some(wiz) = self.wizard.as_mut() {
+                wiz.phase = WizardPhase::Busy;
+                wiz.pending = PendingCalib::RangeBegin;
+                wiz.message = "Starting range calibration...".into();
+            }
+            self.worker.send(Cmd::RangeBegin);
+        }
+        if finish_range {
+            if let Some(wiz) = self.wizard.as_mut() {
+                wiz.phase = WizardPhase::Busy;
+                wiz.pending = PendingCalib::RangeEnd;
+                wiz.message = "Storing range calibration...".into();
+            }
+            self.worker.send(Cmd::RangeEnd);
+        }
+        if cancel {
+            let sampling = self
+                .wizard
+                .as_ref()
+                .map(|w| w.kind == WizardKind::Range && w.started_write)
+                .unwrap_or(false);
+            if sampling {
+                self.worker.send(Cmd::RangeEnd);
+            }
+            if let Some(wiz) = self.wizard.as_mut() {
+                wiz.phase = WizardPhase::Cancelled;
+                wiz.pending = PendingCalib::None;
+                wiz.message = "Cancelled.".into();
+            }
+        }
+        if close {
+            self.wizard = None;
+        }
     }
 }
 
@@ -812,4 +1347,26 @@ fn draw_stick(ui: &mut egui::Ui, label: &str, x: f32, y: f32) {
         let py = c.y + y * r;
         painter.circle_filled(egui::pos2(px, py), 6.0, Color32::LIGHT_BLUE);
     });
+}
+
+fn draw_touchpad(ui: &mut egui::Ui, input: &InputState) {
+    let size = Vec2::new(240.0, 118.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter_at(rect);
+    let fill = if input.touchpad_clicked() {
+        Color32::from_rgb(0, 180, 80)
+    } else {
+        Color32::from_rgb(40, 44, 52)
+    };
+    painter.rect_filled(rect, 6.0, fill);
+    painter.rect_stroke(rect, 6.0, Stroke::new(1.5_f32, Color32::GRAY));
+    let colors = [Color32::from_rgb(33, 150, 243), Color32::from_rgb(233, 30, 99)];
+    for (i, pt) in input.touch.iter().enumerate() {
+        if !pt.active {
+            continue;
+        }
+        let x = rect.left() + (pt.x as f32 / TOUCH_RAW_W as f32) * rect.width();
+        let y = rect.top() + (pt.y as f32 / TOUCH_RAW_H as f32) * rect.height();
+        painter.circle_filled(egui::pos2(x, y), 8.0, colors[i]);
+    }
 }
