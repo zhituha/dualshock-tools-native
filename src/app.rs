@@ -510,6 +510,7 @@ pub struct DualSenseApp {
     pending_calibration: Option<String>,
     left_circ: [f32; CIRCULARITY_BINS],
     right_circ: [f32; CIRCULARITY_BINS],
+    show_about: bool,
 }
 
 impl DualSenseApp {
@@ -556,6 +557,7 @@ impl DualSenseApp {
             pending_calibration: None,
             left_circ: [0.0; CIRCULARITY_BINS],
             right_circ: [0.0; CIRCULARITY_BINS],
+            show_about: false,
         };
         app.open_service_log();
         app.apply_preview_if_requested();
@@ -906,8 +908,12 @@ impl eframe::App for DualSenseApp {
             ui.add_enabled_ui(!locked, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.heading("DualShock Tools");
+                    ui.label(RichText::new(env!("CARGO_PKG_VERSION")).weak());
                     ui.label(RichText::new("native Windows").weak());
                     ui.separator();
+                    if ui.button("About").clicked() {
+                        self.show_about = true;
+                    }
                     if ui.button("Refresh").clicked() {
                         self.worker.send(Cmd::Refresh);
                     }
@@ -1011,6 +1017,7 @@ impl eframe::App for DualSenseApp {
 
         self.ui_confirm(ctx);
         self.ui_wizard(ctx);
+        self.ui_about(ctx);
     }
 }
 
@@ -1259,6 +1266,30 @@ impl DualSenseApp {
         self.history_selected = Some(identity.id);
         self.service_log = Some(log);
         self.log_warning = None;
+    }
+
+    fn ui_about(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(format!("About DualShock Tools {}", env!("CARGO_PKG_VERSION")))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                ui.label("Native Windows app for DualShock 4, DualSense, DualSense Edge, and PS VR2 controllers.");
+                ui.label("Based on DualShock Tools, Copyright (c) 2024 the_al, MIT License.");
+                ui.label("This build stays on this computer and does not contact any server.");
+                ui.label("Writes can permanently change controller flash. Use at your own risk.");
+                if ui.button("Close").clicked() {
+                    self.show_about = false;
+                }
+            });
+        if !open {
+            self.show_about = false;
+        }
     }
 
     fn ui_history(&mut self, ui: &mut egui::Ui) {

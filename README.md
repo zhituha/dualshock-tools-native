@@ -1,10 +1,93 @@
 # DualShock Tools for Windows (native)
 
-Native Windows x64 desktop reimplementation of [DualShock Tools](https://github.com/dualshock-tools/dualshock-tools.github.io) ([live site](https://dualshock-tools.github.io/)). It talks to Sony controllers through **hidapi**, not WebHID, a browser, WebView, or Electron.
+Native Windows x64 desktop app for reading and calibrating Sony DualShock 4, DualSense, DualSense Edge, and PS VR2 controllers. It is a reimplementation of [DualShock Tools](https://github.com/dualshock-tools/dualshock-tools.github.io) ([live site](https://dualshock-tools.github.io/)) that talks to the controller through **hidapi**. It does not use a browser, WebHID, WebView, or Electron.
 
-This project is MIT licensed. The HID command sequences, guards, and report layouts are derived from DualShock Tools, Copyright (c) 2024 the_al. See [LICENSE](LICENSE) and [docs/MAPPING.md](docs/MAPPING.md).
+> **This project is vibe-coded.** It was written with AI coding agents under human direction. The author tested it on a DualShock 4 v2 over USB. Use it at your own risk.
 
 **This tool can permanently change controller flash.** Calibration without replacing worn sticks can make drift worse. Keep the battery connected and the USB cable seated. A disconnect during a permanent save can brick the controller.
+
+This project is MIT licensed. HID command sequences, guards, and report layouts are derived from DualShock Tools, Copyright (c) 2024 the_al. See [LICENSE](LICENSE) and [docs/MAPPING.md](docs/MAPPING.md).
+
+## Download
+
+Download the latest Windows x64 build from [GitHub Releases](https://github.com/zhituha/dualshock-tools-native/releases):
+
+- `dualshock-tools-native-vX.Y.Z-x64.exe`
+- `dualshock-tools-native-vX.Y.Z-x64.exe.sha256`
+
+Check the checksum before running the exe:
+
+```bat
+certutil -hashfile dualshock-tools-native-v0.5.0-x64.exe SHA256
+```
+
+Compare the printed hash with the `.sha256` file. The window title and **About** show the same version as the release tag.
+
+## Screenshots
+
+Live input with the DualShock 4 drawing:
+
+![Live input](docs/screenshots/live-input.png)
+
+Calibration cards, with the arrow to permanent save:
+
+![Calibration tab](docs/screenshots/calibration.png)
+
+Center-calibration wizard:
+
+![Center calibration wizard](docs/screenshots/calibration-wizard.png)
+
+Local service history and report export:
+
+![History tab](docs/screenshots/history.png)
+
+## Features
+
+### Read-only
+
+These screens do not write calibration or NVS data:
+
+| Feature | Notes |
+| --- | --- |
+| Device detection | VID/PID and gamepad HID collection |
+| USB connect and live input | Sticks, buttons, triggers, battery, IMU |
+| Controller drawing | DualShock 4 / DualSense / Edge, with live buttons, sticks, triggers, and touch circles |
+| Touchpad | Finger active state, id, coordinates, and click |
+| Bluetooth live view | Only when Windows exposes full reports |
+| Controller info | Firmware, board, serial or Bluetooth address, clone heuristics |
+| NVS status query | Sends a query command; does not unlock or write flash |
+| DualSense usage telemetry | When firmware is new enough |
+| Local service log and History | Connects and calibrations stay in `Documents\DualShock Tools\` |
+
+### Writes to the controller
+
+These actions change controller state. Calibration writes RAM first. Permanent save writes flash.
+
+| Feature | What it writes |
+| --- | --- |
+| Stick center calibration | RAM, until you save permanently |
+| Stick range calibration | RAM, until you save permanently |
+| DualSense finetune write | RAM |
+| Save permanently | **Flash.** NVS unlock + lock; Edge uses the module sequence |
+| NVS lock / unlock | Controller NVS lock state |
+| Controller reset | Reboots the controller |
+
+Warnings:
+
+- Calibration and every write need USB. Bluetooth live view is read-only.
+- Writes are refused on clones and on outdated DualSense firmware.
+- Permanent save, NVS unlock, finetune write, and reboot require a confirmation checkbox.
+- Unplug the controller to undo RAM calibration. Flash writes cannot be undone by unplugging.
+- Close Steam, DSX, and other tools that hold the controller if Windows blocks HID access.
+
+### Not yet implemented
+
+- Quick-test suite (rumble, adaptive triggers, speaker, microphone, lights)
+- Full DualSense finetune editor (circularity / directional sliders)
+- Calibration history restore from the original browser `localStorage`
+- Output reports (LED, rumble) except as needed later
+- Translations and the original web UI chrome
+- Permanent-save progress modal for Edge (the sequence itself is implemented)
 
 ## Supported devices
 
@@ -18,84 +101,46 @@ VID `0x054C` with:
 | `0x0DF2` | DualSense Edge |
 | `0x0E45` / `0x0E46` | PS VR2 left / right (experimental, as in the original) |
 
-USB is required for info feature reports that the original uses, and for every write. The original web app currently refuses Bluetooth (`reportLen != 63`). This app can show a Bluetooth live view when Windows exposes full reports, but calibration and NVS writes stay USB-only.
+USB is required for the info feature reports the original uses, and for every write. The original web app currently refuses Bluetooth (`reportLen != 63`).
 
 Only official controllers are supported. Clone detection follows the original heuristics and disables calibration.
 
-## What to test first on real hardware
+## First checks on real hardware
 
-Start with **read-only** features:
-
-1. Plug the controller in over USB. Run `dualshock-tools.exe`. Press **Refresh**, then **Connect**.
-2. Confirm the device name, USB link, battery, the controller drawing, touchpad fingers, and **Live input** sticks/buttons. Live input should follow the controller immediately. The window follows the Windows light or dark theme, and warning text stays dark on a light background. The window opens sized for the current monitor, including 1366x768 and 1920x1080 at 100%, 125%, and 150% scaling. If a panel is taller than the window, a scrollbar stays visible; nothing is clipped without one.
-3. Open **Controller info** and check firmware date, serial (DualSense), board model, NVS status. Open **History** after a connect: the local service log records the controller identity, and a later calibration adds before/after stick measurements. **Export report** writes a readable HTML file for that controller.
-4. The service log lives in `Documents\DualShock Tools\service-log.jsonl`. Each line includes a SHA-256 hash of the previous line. If that chain is broken, the app shows a warning and does not append further records.
-5. Only after that, try center/range calibration. Click anywhere on the **Stick center** or **Stick range** card to open that wizard. The arrow under those cards points to **Save changes permanently**, which is the next step after calibrating. Each wizard shows the current step, live sticks, target markers, and progress. Advance with **Continue**, Space, Enter, or the controller Cross button. Release Cross before the next step. Cross is ignored while a sample is being stored, and during range sampling until **Done** unlocks. Those writes stay in RAM until **Save changes permanently**. Unplug to undo RAM changes.
-6. Permanent save, NVS unlock, finetune write, and reboot all require an explicit confirmation dialog.
-
-If Windows blocks HID access, close Steam / DSX / other tools that hold the controller.
+1. Plug the controller in over USB. Run the exe. Press **Refresh**, then **Connect**.
+2. Confirm the device name, USB link, battery, controller drawing, touchpad, and **Live input**.
+3. Open **Controller info** and check firmware date, serial or Bluetooth address, board model, and NVS status.
+4. Open **History** after a connect. The service log records identity, and a later calibration adds before/after stick measurements. **Export report** writes a readable HTML file.
+5. The service log is `Documents\DualShock Tools\service-log.jsonl`. Each line includes a SHA-256 hash of the previous line. If that chain is broken, the app shows a warning and does not append further records.
+6. Only after the read-only checks, try center or range calibration. Click the **Stick center** or **Stick range** card. The arrow under those cards points to **Save changes permanently**.
+7. Permanent save, NVS unlock, finetune write, and reboot all require an explicit confirmation dialog.
 
 The executable does not use ANSI file APIs. A Windows user profile path with Cyrillic characters is supported.
 
 The app does not contact any server. Original DualShock Tools analytics (`the.al`) were not ported.
 
-## Previous GNU build crash
-
-The first delivered `dualshock-tools.exe` (6,178,816 bytes, PE timestamp `0x6b37e0a3`) was a Rust 1.101 `x86_64-pc-windows-gnu` build linked with MinGW binutils 2.41. On Windows 11 it exited immediately with `0xC0000005` at fault offset `0x18203`. That offset is inside the Rust `main` entry, where LTO inlined thread-local startup. The crashing instruction is a TLS field load, and the PE relocation table applied a HIGHLOW fixup to that instruction's displacement. Under ASLR the displacement was rewritten and the process died before a window appeared. The Cyrillic Downloads path, hidapi, and the GPU renderer are not involved: the fault happens before those stages.
-
-The replacement artifact is an MSVC x64 build. Its relocation table contains DIR64 entries only.
-
-### If the window does not open
+## If the window does not open
 
 Run from a terminal:
 
 ```bat
-dualshock-tools.exe --debug
+dualshock-tools-native-v0.5.0-x64.exe --debug
 ```
 
 `--debug` opens a console with startup logs. A log file is also written next to the exe, or to `%LOCALAPPDATA%\DualShockTools\dualshock-tools.log` if that folder is not writable. Crashes show a message box and the same log.
 
 `--smoke-test` initializes the renderer and hidapi, enumerates controllers, then exits.
 
-## Feature status
-
-### Implemented
-
-| Feature | Device writes? |
-| --- | --- |
-| Device detection (VID/PID, gamepad HID collection) | Read-only |
-| USB connect, live sticks, buttons, triggers, battery, IMU | Read-only |
-| DualShock 4 / DualSense / Edge controller drawing with live buttons, sticks, triggers, and touch circles | Read-only |
-| Touchpad fingers (active, id, coordinates) and touchpad click | Read-only |
-| Bluetooth live view when full reports are available | Read-only |
-| DualShock 4 / DualSense / Edge / VR2 info and firmware fields | Read-only |
-| NVS status query | Read-only (sends a query command) |
-| DualSense usage telemetry when firmware is new enough | Read-only |
-| Stick center calibration wizard (four steps, plus quick) | Writes RAM |
-| Stick range calibration wizard with live sticks and progress | Writes RAM |
-| DualSense finetune 12-value read/write | Read, then RAM write |
-| Save permanently (NVS unlock + lock; Edge module sequence) | **Permanent flash write** |
-| NVS lock / unlock, controller reset | Write |
-| Confirmation dialogs before calibration start, NVS unlock, finetune, reset, permanent save | UI guard |
-| Local controller service log, History tab, hash-chain check, and HTML report export | Local files only |
-
-### Not yet implemented
-
-- Quick-test suite (rumble, adaptive triggers, speaker, microphone, lights)
-- Full DualSense finetune editor (circularity / directional sliders)
-- Calibration history restore from the original browser `localStorage`
-- Output reports (LED, rumble) except as needed later
-- Translations and the original web UI chrome
-- Permanent-save progress modal for Edge (the sequence itself is implemented)
+The first delivered GNU/MinGW build could crash on startup with `0xC0000005` because of a HIGHLOW relocation onto a thread-local displacement. Current releases are MSVC x64 builds.
 
 ## Build
 
-### Windows x64 release (MSVC, preferred)
+### Windows x64 release (MSVC)
 
 On Windows, install Rust and Visual Studio Build Tools, then:
 
 ```bat
-cargo build --release --target x86_64-pc-windows-msvc
+cargo build --release --locked --target x86_64-pc-windows-msvc
 target\x86_64-pc-windows-msvc\release\dualshock-tools.exe --smoke-test
 ```
 
@@ -108,15 +153,35 @@ cargo install cargo-xwin
 
 The script writes `dist/dualshock-tools.exe`.
 
-Do not ship a `x86_64-pc-windows-gnu` build made with Rust 1.101 and MinGW binutils older than 2.44. That combination can emit a HIGHLOW relocation onto a thread-local displacement; Windows ASLR then corrupts the instruction and the process dies with `0xC0000005` before a window appears.
+Do not ship a `x86_64-pc-windows-gnu` build made with Rust 1.101 and MinGW binutils older than 2.44.
 
-### Tests (any host)
+### Tests
 
 ```bash
-cargo test
+cargo test --locked
 ```
 
 Unit tests check report encoding/decoding against byte sequences from the original JS. They do not need a controller.
+
+Push and pull-request CI builds the MSVC exe on `windows-latest`, runs the tests and `--smoke-test`, and uploads the exe as a workflow artifact.
+
+## Cut a release
+
+1. Set `version` in `Cargo.toml` to the new semantic version, for example `0.5.1`.
+2. Move the finished notes from `[Unreleased]` into a new `## [0.5.1] - YYYY-MM-DD` section in [CHANGELOG.md](CHANGELOG.md).
+3. Commit those two files.
+4. Tag the commit with the same version, prefixed by `v`:
+
+```bash
+git tag v0.5.1
+git push origin v0.5.1
+```
+
+The release workflow runs on that tag. It checks that the tag matches `Cargo.toml`, builds the MSVC x64 exe, runs tests and `--smoke-test`, and creates a GitHub Release with:
+
+- `dualshock-tools-native-v0.5.1-x64.exe`
+- the SHA-256 checksum file
+- release notes taken from that CHANGELOG section
 
 ## Safety model
 
@@ -126,6 +191,8 @@ Unit tests check report encoding/decoding against byte sequences from the origin
 - Writes are refused on Bluetooth, on clones, and on outdated DualSense firmware, matching the original disable bits.
 - Permanent writes require a checkbox confirmation.
 
-## Artifact
+## License and attribution
 
-Release build output: `dist/dualshock-tools.exe` (Windows x64, MSVC).
+This project is MIT licensed. See [LICENSE](LICENSE).
+
+It reimplements [dualshock-tools/dualshock-tools.github.io](https://github.com/dualshock-tools/dualshock-tools.github.io), Copyright (c) 2024 the_al, also MIT licensed. The native port keeps that attribution. Report-layout notes are in [docs/MAPPING.md](docs/MAPPING.md).

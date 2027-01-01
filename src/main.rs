@@ -147,9 +147,9 @@ fn run_native(attempt: RendererAttempt, smoke: bool) -> Result<(), String> {
             .with_inner_size(if smoke { [480.0, 240.0] } else { [920.0, 640.0] })
             .with_min_inner_size(if smoke { [400.0, 200.0] } else { [560.0, 380.0] })
             .with_title(if smoke {
-                "DualShock Tools smoke test"
+                "DualShock Tools smoke test".to_string()
             } else {
-                "DualShock Tools"
+                format!("DualShock Tools {}", env!("CARGO_PKG_VERSION"))
             }),
         renderer: attempt.renderer,
         hardware_acceleration: attempt.hardware_acceleration,
@@ -177,7 +177,12 @@ fn run_native(attempt: RendererAttempt, smoke: bool) -> Result<(), String> {
         })
     };
 
-    eframe::run_native("DualShock Tools", options, creator).map_err(|e| e.to_string())
+    eframe::run_native(
+        &format!("DualShock Tools {}", env!("CARGO_PKG_VERSION")),
+        options,
+        creator,
+    )
+    .map_err(|e| e.to_string())
 }
 
 struct SmokeApp {

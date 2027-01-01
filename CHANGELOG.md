@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.5.0] - 2027-01-01
+
+First versioned Windows release of the native DualShock Tools desktop app.
+
+### Added
+
+- Native Windows x64 desktop app (MSVC) using hidapi, with no browser, WebView, or Electron.
+- Support for Sony VID `0x054C` controllers: DualShock 4 v1/v2, DualSense, DualSense Edge, and experimental PS VR2 left/right.
+- Read-only live input: sticks, buttons, triggers, battery, IMU, controller drawing, and touchpad fingers.
+- Controller info, firmware/board fields, clone heuristics, and NVS status query.
+- Stick center and stick range calibration wizards that write RAM first, with Space, Enter, and Cross to advance.
+- Permanent save, NVS lock/unlock, DualSense finetune write, and controller reset, each behind an explicit confirmation.
+- Local append-only service log under Documents, with controller identity, calibration before/after measurements, SHA-256 hash chain, History tab, and HTML report export.
+- Startup diagnostics: `--debug`, `--smoke-test`, crash log, and renderer fallback.
+- Window title and About dialog show the Cargo.toml version. The Windows executable carries FileVersion and ProductVersion resources.
+
+### Changed
+
+- Release builds use the MSVC toolchain. The earlier GNU/MinGW build could crash on startup under ASLR.
+- Live input drains stale HID reports so the on-screen controller follows the device immediately.
+- Light-theme warning text, solid scrollbars, and clickable calibration cards.
+
+### Security
+
+- Original DualShock Tools analytics were not ported. The app makes no network requests.
+- Writes stay USB-only and are refused on clones and outdated DualSense firmware, matching the original guards.
+- A disconnect during a permanent save can brick the controller. Calibration without replacing worn sticks can make drift worse.
+
+[Unreleased]: https://github.com/zhituha/dualshock-tools-native/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/zhituha/dualshock-tools-native/releases/tag/v0.5.0

@@ -1,6 +1,6 @@
 [package]
 name = "dualshock-tools"
-version = "0.1.5"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 description = "Native Windows desktop reimplementation of DualShock Tools for Sony controllers"
