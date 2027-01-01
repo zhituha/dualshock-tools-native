@@ -490,6 +490,10 @@ pub struct DualSenseApp {
     show_extra: bool,
     controller_view: ControllerView,
     wizard_view: ControllerView,
+    window_fitted: bool,
+    cross_down: bool,
+    cross_wait_release: bool,
+    preview: bool,
 }
 
 impl DualSenseApp {
@@ -499,7 +503,7 @@ impl DualSenseApp {
         let live = Arc::new(LiveInput::new());
         let worker = Worker::spawn(evt_tx, live.clone(), cc.egui_ctx.clone());
         worker.send(Cmd::Refresh);
-        Self {
+        let mut app = Self {
             worker,
             evt_rx,
             live,
@@ -523,6 +527,62 @@ impl DualSenseApp {
             show_extra: false,
             controller_view: ControllerView::default(),
             wizard_view: ControllerView::default(),
+            window_fitted: false,
+            cross_down: false,
+            cross_wait_release: false,
+            preview: false,
+        };
+        app.apply_preview_if_requested();
+        app
+    }
+
+    fn apply_preview_if_requested(&mut self) {
+        let Ok(mode) = std::env::var("DUALSHOCK_TOOLS_PREVIEW") else {
+            return;
+        };
+        self.preview = true;
+        self.connected = true;
+        self.usb = true;
+        self.model = Some(Model::Ds4);
+        self.device_name = "Sony DualShock 4 V2 preview".into();
+        self.input.left.x = -0.15;
+        self.input.left.y = 0.10;
+        self.input.right.x = 0.20;
+        self.input.right.y = -0.05;
+        self.tab = Tab::Calibrate;
+        match mode.as_str() {
+            "range" => {
+                let mut wiz = CalibWizard::range();
+                wiz.phase = WizardPhase::Sampling;
+                wiz.started_write = true;
+                wiz.range_started = Some(Instant::now());
+                for bin in 0..14 {
+                    wiz.left_bins[bin] = true;
+                }
+                for bin in 8..20 {
+                    wiz.right_bins[bin] = true;
+                }
+                self.input.left.x = 0.92;
+                self.input.left.y = 0.05;
+                self.input.right.x = -0.10;
+                self.input.right.y = -0.90;
+                self.wizard = Some(wiz);
+                self.arm_cross_gate();
+                self.status = "Preview: range calibration wizard.".into();
+            }
+            "live" => {
+                self.tab = Tab::Live;
+                self.status = "Preview: live input.".into();
+            }
+            _ => {
+                let mut wiz = CalibWizard::center();
+                wiz.phase = WizardPhase::Step;
+                wiz.step = 1;
+                wiz.started_write = true;
+                self.wizard = Some(wiz);
+                self.arm_cross_gate();
+                self.status = "Preview: center calibration wizard.".into();
+            }
         }
     }
 
@@ -531,13 +591,18 @@ impl DualSenseApp {
     }
 
     fn poll(&mut self) {
-        self.input = self.live.snapshot();
+        if !self.preview {
+            self.input = self.live.snapshot();
+        }
         if let Some(wiz) = self.wizard.as_mut() {
             if wiz.kind == WizardKind::Range && wiz.phase == WizardPhase::Sampling {
                 wiz.observe_sticks(&self.input);
             }
         }
         while let Ok(evt) = self.evt_rx.try_recv() {
+            if self.preview {
+                continue;
+            }
             match evt {
                 Evt::Devices(list) => {
                     self.devices = list;
@@ -667,6 +732,7 @@ impl DualSenseApp {
 
 impl eframe::App for DualSenseApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.fit_window_to_monitor(ctx);
         self.poll();
         if self.connected {
             ctx.request_repaint_after(Duration::from_millis(8));
@@ -678,7 +744,7 @@ impl eframe::App for DualSenseApp {
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.heading("DualShock Tools");
                     ui.label(RichText::new("native Windows").weak());
                     ui.separator();
@@ -756,7 +822,7 @@ impl eframe::App for DualSenseApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.tab, Tab::Live, "Live input");
                     ui.selectable_value(&mut self.tab, Tab::Info, "Controller info");
                     ui.selectable_value(&mut self.tab, Tab::Calibrate, "Calibration");
@@ -764,12 +830,17 @@ impl eframe::App for DualSenseApp {
                 });
             });
             ui.separator();
-            match self.tab {
-                Tab::Live => self.ui_live(ui),
-                Tab::Info => self.ui_info(ui),
-                Tab::Calibrate => self.ui_calib(ui),
-                Tab::Advanced => self.ui_advanced(ui),
-            }
+            egui::ScrollArea::both()
+                .id_salt("main-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    match self.tab {
+                        Tab::Live => self.ui_live(ui),
+                        Tab::Info => self.ui_info(ui),
+                        Tab::Calibrate => self.ui_calib(ui),
+                        Tab::Advanced => self.ui_advanced(ui),
+                    }
+                });
         });
 
         self.ui_confirm(ctx);
@@ -889,7 +960,6 @@ impl DualSenseApp {
         if info.info.outdated_firmware {
             ui.colored_label(Color32::YELLOW, "Firmware looks outdated (2020/2021). Update before calibrating.");
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("info").striped(true).show(ui, |ui| {
                 for item in &info.info.items {
                     if item.extra && !self.show_extra {
@@ -909,7 +979,6 @@ impl DualSenseApp {
                 ui.label("In-memory stick finetune (read-only view):");
                 ui.monospace(format!("{ft:?}"));
             }
-        });
     }
 
     fn ui_calib(&mut self, ui: &mut egui::Ui) {
@@ -925,6 +994,7 @@ impl DualSenseApp {
                 ui.label("Opens the center-calibration wizard: four stick-release steps, then store in RAM.");
                 if ui.button("Open center calibration wizard").clicked() {
                     self.wizard = Some(CalibWizard::center());
+                    self.arm_cross_gate();
                     self.tab = Tab::Calibrate;
                 }
             });
@@ -933,6 +1003,7 @@ impl DualSenseApp {
                 ui.label("Opens the range-calibration wizard. Rotate each stick around the rim while the controller samples.");
                 if ui.button("Open range calibration wizard").clicked() {
                     self.wizard = Some(CalibWizard::range());
+                    self.arm_cross_gate();
                     self.tab = Tab::Calibrate;
                 }
             });
@@ -1035,9 +1106,14 @@ impl DualSenseApp {
             ),
             Confirm::None => return,
         };
+        let screen = ctx.screen_rect();
         egui::Window::new(title)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
+            .constrain(true)
+            .constrain_to(screen)
+            .vscroll(true)
+            .max_size([screen.width() - 24.0, screen.height() - 24.0])
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(body);
@@ -1072,11 +1148,92 @@ impl DualSenseApp {
             });
     }
 
+    fn fit_window_to_monitor(&mut self, ctx: &egui::Context) {
+        if self.window_fitted {
+            return;
+        }
+        if let Ok(spec) = std::env::var("DUALSHOCK_TOOLS_WINDOW") {
+            if let Some((w, h)) = spec.split_once('x') {
+                if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+                    self.window_fitted = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+                    return;
+                }
+            }
+        }
+        let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) else {
+            return;
+        };
+        self.window_fitted = true;
+        // Leave room for the taskbar and window chrome. Sizes are egui points, so
+        // 1366x768 at 150% scaling is about 911x512 points.
+        let width = (monitor.x * 0.94).clamp(560.0, 1100.0);
+        let height = (monitor.y * 0.88).clamp(380.0, 780.0);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(width, height)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(560.0, 380.0)));
+    }
+
+    fn arm_cross_gate(&mut self) {
+        self.cross_down = self.input.pressed("cross");
+        self.cross_wait_release = self.cross_down;
+    }
+
+    fn wizard_accepts_advance(&self) -> bool {
+        let Some(wiz) = self.wizard.as_ref() else {
+            return false;
+        };
+        if wiz.pending != PendingCalib::None || wiz.phase == WizardPhase::Busy {
+            return false;
+        }
+        match (wiz.kind, wiz.phase) {
+            (_, WizardPhase::Welcome) => self.writes_allowed() || self.preview,
+            (WizardKind::Center, WizardPhase::Step) => true,
+            (WizardKind::Range, WizardPhase::Sampling) => wiz.range_done_unlocked(),
+            (_, WizardPhase::Success | WizardPhase::Failure | WizardPhase::Cancelled) => true,
+            _ => false,
+        }
+    }
+
+    fn poll_wizard_advance(&mut self, ctx: &egui::Context) -> bool {
+        let cross = self.input.pressed("cross");
+        let key = ctx.input(|i| {
+            i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)
+        });
+        if key {
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            });
+        }
+        let was_down = self.cross_down;
+        self.cross_down = cross;
+        if self.cross_wait_release && !cross {
+            self.cross_wait_release = false;
+        }
+        if !self.wizard_accepts_advance() {
+            if cross {
+                self.cross_wait_release = true;
+            }
+            return false;
+        }
+        let cross_ok = cross_advance_edge(cross, was_down, self.cross_wait_release);
+        if key || cross_ok {
+            if cross {
+                self.cross_wait_release = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     fn ui_wizard(&mut self, ctx: &egui::Context) {
         let Some(kind) = self.wizard.as_ref().map(|w| w.kind) else {
+            self.cross_down = self.input.pressed("cross");
             return;
         };
         let title = self.wizard.as_ref().map(|w| w.title()).unwrap_or("Calibration");
+        let advance = self.poll_wizard_advance(ctx);
         let mut close = false;
         let mut start_center = false;
         let mut start_quick = false;
@@ -1084,13 +1241,32 @@ impl DualSenseApp {
         let mut start_range = false;
         let mut finish_range = false;
         let mut cancel = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 8.0).max(300.0);
+        let max_h = (screen.height() - 8.0).max(220.0);
+        ctx.request_repaint();
 
         egui::Window::new(title)
             .collapsible(false)
             .resizable(true)
-            .default_width(720.0)
+            .constrain(true)
+            .constrain_to(screen)
+            .default_size([max_w.min(740.0), max_h])
+            .max_size([max_w, max_h])
+            .max_height(max_h)
+            .default_pos(screen.min + egui::vec2(4.0, 4.0))
+            .vscroll(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                let footer_h = 58.0;
+                let body_h = (ui.available_height() - footer_h)
+                    .min(max_h - footer_h - 36.0)
+                    .max(96.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("wizard-scroll")
+                    .max_height(body_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
                 let wiz = self.wizard.as_ref().unwrap();
                 ui.colored_label(Color32::LIGHT_BLUE, RichText::new(wiz.title()).heading());
                 ui.label("These changes are temporary (RAM). They are not saved permanently until you use Save changes permanently. Unplug to revert RAM changes.");
@@ -1112,7 +1288,56 @@ impl DualSenseApp {
                             _ => (wiz.step.min(4) as f32) / 4.0,
                         };
                         ui.add(egui::ProgressBar::new(progress).show_percentage());
-                        ui.add_space(6.0);
+                    }
+                    WizardKind::Range => {
+                        ui.label(RichText::new("Step 1 of 1").strong());
+                        if wiz.phase == WizardPhase::Sampling {
+                            let progress = wiz.range_progress() / 100.0;
+                            ui.add(egui::ProgressBar::new(progress).show_percentage());
+                        }
+                    }
+                }
+
+                let wiz = self.wizard.as_ref().unwrap();
+                let guide = stick_guide(wiz);
+                if !matches!(guide, StickGuide::None) {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(guide.banner()).strong().color(Color32::YELLOW));
+                    ui.horizontal_wrapped(|ui| {
+                        draw_calib_stick(
+                            ui,
+                            "Left stick",
+                            self.input.left.x,
+                            self.input.left.y,
+                            guide,
+                            true,
+                            &wiz.left_bins,
+                        );
+                        if self.model.map(|m| m.stick_count() == 2).unwrap_or(true) {
+                            draw_calib_stick(
+                                ui,
+                                "Right stick",
+                                self.input.right.x,
+                                self.input.right.y,
+                                guide,
+                                true,
+                                &wiz.right_bins,
+                            );
+                        }
+                        ui.vertical(|ui| {
+                            ui.monospace(format!("LX: {:+.2}", self.input.left.x));
+                            ui.monospace(format!("LY: {:+.2}", self.input.left.y));
+                            ui.monospace(format!("RX: {:+.2}", self.input.right.x));
+                            ui.monospace(format!("RY: {:+.2}", self.input.right.y));
+                        });
+                    });
+                }
+
+                ui.separator();
+                let wiz = self.wizard.as_ref().unwrap();
+                match wiz.kind {
+                    WizardKind::Center => {
+                        ui.add_space(2.0);
                         match wiz.phase {
                             WizardPhase::Welcome => {
                                 ui.label("This tool will guide you in re-centering the analog sticks of your controller. It consists of four steps: you will be asked to move both sticks in a direction and release them.");
@@ -1145,7 +1370,6 @@ impl DualSenseApp {
                         }
                     }
                     WizardKind::Range => {
-                        ui.label(RichText::new("Step 1 of 1").strong());
                         match wiz.phase {
                             WizardPhase::Welcome => {
                                 ui.label("Range calibration measures the full stick travel.");
@@ -1159,8 +1383,6 @@ impl DualSenseApp {
                             WizardPhase::Sampling => {
                                 ui.colored_label(Color32::YELLOW, RichText::new("The controller is now sampling data!").strong());
                                 ui.label("Rotate the sticks slowly at least 2 times in one direction and 2 times in the other direction to cover the whole range.");
-                                let progress = wiz.range_progress() / 100.0;
-                                ui.add(egui::ProgressBar::new(progress).show_percentage());
                                 ui.label(format!(
                                     "Progress: {:.0}% (L:{}/4, R:{}/4)",
                                     wiz.range_progress(),
@@ -1192,29 +1414,27 @@ impl DualSenseApp {
                     }
                 }
 
-                ui.separator();
-                ui.label("Live sticks");
-                ui.horizontal(|ui| {
-                    draw_stick(ui, "Left", self.input.left.x, self.input.left.y);
-                    if self.model.map(|m| m.stick_count() == 2).unwrap_or(true) {
-                        draw_stick(ui, "Right", self.input.right.x, self.input.right.y);
-                    }
-                    ui.vertical(|ui| {
-                        ui.monospace(format!("LX: {:+.2}", self.input.left.x));
-                        ui.monospace(format!("LY: {:+.2}", self.input.left.y));
-                        ui.monospace(format!("RX: {:+.2}", self.input.right.x));
-                        ui.monospace(format!("RY: {:+.2}", self.input.right.y));
+                if matches!(stick_guide(wiz), StickGuide::None) {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        draw_stick(ui, "Left stick", self.input.left.x, self.input.left.y);
+                        if self.model.map(|m| m.stick_count() == 2).unwrap_or(true) {
+                            draw_stick(ui, "Right stick", self.input.right.x, self.input.right.y);
+                        }
                     });
-                });
+                }
                 if let Some(model) = self.model {
                     self.wizard_view.show(ui, model, &self.input);
                 }
+                    },
+                );
 
                 ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let phase = self.wizard.as_ref().unwrap().phase;
                     let pending = self.wizard.as_ref().unwrap().pending;
                     let busy = phase == WizardPhase::Busy || pending != PendingCalib::None;
+                    let can_write = self.writes_allowed() || self.preview;
                     if matches!(phase, WizardPhase::Welcome | WizardPhase::Step | WizardPhase::Sampling | WizardPhase::Busy) {
                         if ui.button("Cancel").clicked() {
                             cancel = true;
@@ -1222,63 +1442,93 @@ impl DualSenseApp {
                     }
                     match (kind, phase) {
                         (WizardKind::Center, WizardPhase::Welcome) => {
-                            if ui.add_enabled(!busy && self.writes_allowed(), egui::Button::new("Quick calibrate")).clicked() {
+                            if ui.add_enabled(!busy && can_write, egui::Button::new("Quick calibrate")).clicked() {
                                 start_quick = true;
                             }
-                            if ui.add_enabled(!busy && self.writes_allowed(), egui::Button::new("Start")).clicked() {
+                            if ui.add_enabled(!busy && can_write, egui::Button::new("Start (Space / Cross)")).clicked()
+                                || (advance && !busy && can_write)
+                            {
                                 start_center = true;
                             }
                         }
                         (WizardKind::Center, WizardPhase::Step) => {
-                            if ui.add_enabled(!busy, egui::Button::new("Continue")).clicked() {
+                            if ui.add_enabled(!busy, egui::Button::new("Continue (Space / Cross)")).clicked()
+                                || (advance && !busy)
+                            {
                                 continue_center = true;
                             }
                         }
                         (WizardKind::Range, WizardPhase::Welcome) => {
-                            if ui.add_enabled(!busy && self.writes_allowed(), egui::Button::new("Start")).clicked() {
+                            if ui.add_enabled(!busy && can_write, egui::Button::new("Start (Space / Cross)")).clicked()
+                                || (advance && !busy && can_write)
+                            {
                                 start_range = true;
                             }
                         }
                         (WizardKind::Range, WizardPhase::Sampling) => {
                             let unlocked = self.wizard.as_ref().unwrap().range_done_unlocked();
                             let label = if unlocked {
-                                "Done".to_string()
+                                "Done (Space / Cross)".to_string()
                             } else {
                                 format!("Done ({})", self.wizard.as_ref().unwrap().range_seconds_left())
                             };
-                            if ui.add_enabled(!busy && unlocked, egui::Button::new(label)).clicked() {
+                            if ui.add_enabled(!busy && unlocked, egui::Button::new(label)).clicked()
+                                || (advance && !busy && unlocked)
+                            {
                                 finish_range = true;
                             }
                         }
                         (_, WizardPhase::Success | WizardPhase::Failure | WizardPhase::Cancelled) => {
-                            if ui.button("Close").clicked() {
+                            if ui.button("Close (Space / Cross)").clicked() || advance {
                                 close = true;
                             }
                         }
                         _ => {}
                     }
                 });
+                ui.label(RichText::new("Space / Enter / Cross advances one step. Release Cross before the next step.").weak());
             });
 
         if start_center {
-            if let Some(wiz) = self.wizard.as_mut() {
+            if self.preview {
+                if let Some(wiz) = self.wizard.as_mut() {
+                    wiz.phase = WizardPhase::Step;
+                    wiz.step = 1;
+                    wiz.started_write = true;
+                }
+            } else if let Some(wiz) = self.wizard.as_mut() {
                 wiz.phase = WizardPhase::Busy;
                 wiz.pending = PendingCalib::CenterBegin;
                 wiz.message = "Initializing...".into();
+                self.worker.send(Cmd::CenterBegin);
             }
-            self.worker.send(Cmd::CenterBegin);
         }
         if start_quick {
-            if let Some(wiz) = self.wizard.as_mut() {
+            if self.preview {
+                if let Some(wiz) = self.wizard.as_mut() {
+                    wiz.phase = WizardPhase::Success;
+                    wiz.step = 5;
+                }
+            } else if let Some(wiz) = self.wizard.as_mut() {
                 wiz.phase = WizardPhase::Busy;
                 wiz.pending = PendingCalib::QuickCenter;
                 wiz.message = "Recentering the controller sticks. Please do not close this window and do not disconnect your controller.".into();
+                self.worker.send(Cmd::QuickCenter);
             }
-            self.worker.send(Cmd::QuickCenter);
         }
         if continue_center {
             let step = self.wizard.as_ref().map(|w| w.step).unwrap_or(0);
-            if let Some(wiz) = self.wizard.as_mut() {
+            if self.preview {
+                if let Some(wiz) = self.wizard.as_mut() {
+                    if step >= 4 {
+                        wiz.phase = WizardPhase::Success;
+                        wiz.step = 5;
+                    } else {
+                        wiz.step = step.saturating_add(1);
+                        wiz.phase = WizardPhase::Step;
+                    }
+                }
+            } else if let Some(wiz) = self.wizard.as_mut() {
                 wiz.phase = WizardPhase::Busy;
                 wiz.message = "Sampling...".into();
                 if step >= 4 {
@@ -1286,24 +1536,34 @@ impl DualSenseApp {
                 } else {
                     wiz.pending = PendingCalib::CenterSample;
                 }
+                self.worker.send(Cmd::CenterSample);
             }
-            self.worker.send(Cmd::CenterSample);
         }
         if start_range {
-            if let Some(wiz) = self.wizard.as_mut() {
+            if self.preview {
+                if let Some(wiz) = self.wizard.as_mut() {
+                    wiz.phase = WizardPhase::Sampling;
+                    wiz.started_write = true;
+                    wiz.range_started = Some(Instant::now());
+                }
+            } else if let Some(wiz) = self.wizard.as_mut() {
                 wiz.phase = WizardPhase::Busy;
                 wiz.pending = PendingCalib::RangeBegin;
                 wiz.message = "Starting range calibration...".into();
+                self.worker.send(Cmd::RangeBegin);
             }
-            self.worker.send(Cmd::RangeBegin);
         }
         if finish_range {
-            if let Some(wiz) = self.wizard.as_mut() {
+            if self.preview {
+                if let Some(wiz) = self.wizard.as_mut() {
+                    wiz.phase = WizardPhase::Success;
+                }
+            } else if let Some(wiz) = self.wizard.as_mut() {
                 wiz.phase = WizardPhase::Busy;
                 wiz.pending = PendingCalib::RangeEnd;
                 wiz.message = "Storing range calibration...".into();
+                self.worker.send(Cmd::RangeEnd);
             }
-            self.worker.send(Cmd::RangeEnd);
         }
         if cancel {
             let sampling = self
@@ -1320,20 +1580,90 @@ impl DualSenseApp {
                 wiz.message = "Cancelled.".into();
             }
         }
+        if start_center || start_quick || continue_center || start_range || finish_range {
+            self.arm_cross_gate();
+        }
         if close {
             self.wizard = None;
         }
     }
 }
 
+#[derive(Clone, Copy)]
+enum StickGuide {
+    None,
+    CenterRelease,
+    Corner { x: f32, y: f32, label: &'static str },
+    Range,
+}
+
+impl StickGuide {
+    fn banner(self) -> &'static str {
+        match self {
+            Self::None => "Live sticks",
+            Self::CenterRelease => "Release both sticks to the center target",
+            Self::Corner { label, .. } => label,
+            Self::Range => "Rotate both sticks around the full outer ring",
+        }
+    }
+}
+
+fn stick_guide(wiz: &CalibWizard) -> StickGuide {
+    match (wiz.kind, wiz.phase, wiz.step) {
+        (WizardKind::Center, WizardPhase::Step, 1) => StickGuide::Corner {
+            x: -0.78,
+            y: -0.78,
+            label: "Move both sticks to the TOP-LEFT target, then release to center",
+        },
+        (WizardKind::Center, WizardPhase::Step, 2) => StickGuide::Corner {
+            x: 0.78,
+            y: -0.78,
+            label: "Move both sticks to the TOP-RIGHT target, then release to center",
+        },
+        (WizardKind::Center, WizardPhase::Step, 3) => StickGuide::Corner {
+            x: -0.78,
+            y: 0.78,
+            label: "Move both sticks to the BOTTOM-LEFT target, then release to center",
+        },
+        (WizardKind::Center, WizardPhase::Step, 4) => StickGuide::Corner {
+            x: 0.78,
+            y: 0.78,
+            label: "Move both sticks to the BOTTOM-RIGHT target, then release to center",
+        },
+        (WizardKind::Center, WizardPhase::Welcome | WizardPhase::Busy, _) => StickGuide::CenterRelease,
+        (WizardKind::Range, WizardPhase::Sampling | WizardPhase::Welcome, _) => StickGuide::Range,
+        _ => StickGuide::None,
+    }
+}
+
 fn draw_stick(ui: &mut egui::Ui, label: &str, x: f32, y: f32) {
+    draw_calib_stick(ui, label, x, y, StickGuide::None, false, &[false; 36]);
+}
+
+fn draw_calib_stick(
+    ui: &mut egui::Ui,
+    label: &str,
+    x: f32,
+    y: f32,
+    guide: StickGuide,
+    involved: bool,
+    bins: &[bool; 36],
+) {
     ui.vertical(|ui| {
-        ui.label(label);
-        let size = Vec2::splat(160.0);
+        let title = if involved && !matches!(guide, StickGuide::None) {
+            RichText::new(label).strong().color(Color32::YELLOW)
+        } else {
+            RichText::new(label)
+        };
+        ui.label(title);
+        let size = Vec2::splat(132.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let painter = ui.painter_at(rect);
         let c = rect.center();
-        let r = 70.0;
+        let r = 54.0;
+        if involved && !matches!(guide, StickGuide::None) {
+            painter.circle_stroke(c, r + 6.0, Stroke::new(3.0_f32, Color32::YELLOW));
+        }
         painter.circle_stroke(c, r, Stroke::new(1.5_f32, Color32::GRAY));
         painter.line_segment(
             [egui::pos2(c.x - r, c.y), egui::pos2(c.x + r, c.y)],
@@ -1343,6 +1673,56 @@ fn draw_stick(ui: &mut egui::Ui, label: &str, x: f32, y: f32) {
             [egui::pos2(c.x, c.y - r), egui::pos2(c.x, c.y + r)],
             Stroke::new(1.0_f32, Color32::DARK_GRAY),
         );
+
+        match guide {
+            StickGuide::CenterRelease => {
+                painter.circle_stroke(c, 16.0, Stroke::new(2.5_f32, Color32::LIGHT_GREEN));
+                painter.circle_filled(c, 5.0, Color32::LIGHT_GREEN);
+            }
+            StickGuide::Corner { x: tx, y: ty, .. } => {
+                painter.circle_stroke(c, 14.0, Stroke::new(2.0_f32, Color32::LIGHT_GREEN));
+                painter.circle_filled(c, 4.0, Color32::from_rgb(80, 180, 90));
+                let target = egui::pos2(c.x + tx * r, c.y + ty * r);
+                painter.line_segment(
+                    [c, target],
+                    Stroke::new(2.0_f32, Color32::from_rgb(255, 196, 0)),
+                );
+                painter.circle_filled(target, 11.0, Color32::from_rgb(255, 196, 0));
+                painter.circle_stroke(target, 15.0, Stroke::new(2.5_f32, Color32::WHITE));
+            }
+            StickGuide::Range => {
+                for (i, filled) in bins.iter().enumerate() {
+                    let a0 = (i as f32 / 36.0) * std::f32::consts::TAU;
+                    let a1 = ((i + 1) as f32 / 36.0) * std::f32::consts::TAU;
+                    let color = if *filled {
+                        Color32::from_rgb(0, 220, 90)
+                    } else {
+                        Color32::from_rgb(255, 196, 0)
+                    };
+                    let p0 = egui::pos2(c.x + a0.cos() * r, c.y + a0.sin() * r);
+                    let p1 = egui::pos2(c.x + a1.cos() * r, c.y + a1.sin() * r);
+                    painter.line_segment([p0, p1], Stroke::new(7.0_f32, color));
+                }
+                // Moving marker on the rim: follow it around the edge.
+                let spin = ui.input(|i| i.time) as f32 * 1.8;
+                let tip = egui::pos2(c.x + spin.cos() * r, c.y + spin.sin() * r);
+                let ahead = spin + 0.35;
+                let wing_a = egui::pos2(
+                    c.x + (ahead - 0.22).cos() * (r - 9.0),
+                    c.y + (ahead - 0.22).sin() * (r - 9.0),
+                );
+                let wing_b = egui::pos2(
+                    c.x + (ahead - 0.22).cos() * (r + 9.0),
+                    c.y + (ahead - 0.22).sin() * (r + 9.0),
+                );
+                let nose = egui::pos2(c.x + ahead.cos() * r, c.y + ahead.sin() * r);
+                painter.circle_filled(tip, 4.0, Color32::WHITE);
+                painter.line_segment([wing_a, nose], Stroke::new(2.5_f32, Color32::WHITE));
+                painter.line_segment([wing_b, nose], Stroke::new(2.5_f32, Color32::WHITE));
+            }
+            StickGuide::None => {}
+        }
+
         let px = c.x + x * r;
         let py = c.y + y * r;
         painter.circle_filled(egui::pos2(px, py), 6.0, Color32::LIGHT_BLUE);
@@ -1368,5 +1748,29 @@ fn draw_touchpad(ui: &mut egui::Ui, input: &InputState) {
         let x = rect.left() + (pt.x as f32 / TOUCH_RAW_W as f32) * rect.width();
         let y = rect.top() + (pt.y as f32 / TOUCH_RAW_H as f32) * rect.height();
         painter.circle_filled(egui::pos2(x, y), 8.0, colors[i]);
+    }
+}
+
+/// One Cross press advances at most once, and a held press is ignored until release.
+pub fn cross_advance_edge(cross_down: bool, was_down: bool, wait_release: bool) -> bool {
+    cross_down && !was_down && !wait_release
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cross_advance_edge;
+
+    #[test]
+    fn held_cross_does_not_advance_again_until_release() {
+        assert!(cross_advance_edge(true, false, false));
+        assert!(!cross_advance_edge(true, true, true));
+        assert!(!cross_advance_edge(false, true, true));
+        assert!(cross_advance_edge(true, false, false));
+    }
+
+    #[test]
+    fn press_that_opens_or_starts_is_ignored_until_release() {
+        assert!(!cross_advance_edge(true, true, true));
+        assert!(!cross_advance_edge(true, false, true));
     }
 }

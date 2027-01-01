@@ -144,8 +144,8 @@ fn renderer_attempts() -> Vec<RendererAttempt> {
 fn run_native(attempt: RendererAttempt, smoke: bool) -> Result<(), String> {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size(if smoke { [480.0, 240.0] } else { [980.0, 720.0] })
-            .with_min_inner_size([400.0, 200.0])
+            .with_inner_size(if smoke { [480.0, 240.0] } else { [920.0, 640.0] })
+            .with_min_inner_size(if smoke { [400.0, 200.0] } else { [560.0, 380.0] })
             .with_title(if smoke {
                 "DualShock Tools smoke test"
             } else {

@@ -51,7 +51,7 @@ impl ControllerView {
             ui.colored_label(egui::Color32::LIGHT_RED, err);
         }
         if let Some(tex) = &self.texture {
-            let avail = ui.available_width().min(640.0);
+            let avail = ui.available_width().min(640.0).max(220.0);
             let size = Vec2::new(avail, avail * 518.0 / 640.0);
             ui.image((tex.id(), size));
         }
