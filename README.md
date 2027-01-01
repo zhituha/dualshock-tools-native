@@ -37,7 +37,7 @@ Center-calibration wizard:
 
 ![Center calibration wizard](docs/screenshots/calibration-wizard.png)
 
-Local service history and report export:
+Local service history, PDF report export, and Show in folder:
 
 ![History tab](docs/screenshots/history.png)
 
@@ -57,7 +57,7 @@ These screens do not write calibration or NVS data:
 | Controller info | Firmware, board, serial or Bluetooth address, clone heuristics |
 | NVS status query | Sends a query command; does not unlock or write flash |
 | DualSense usage telemetry | When firmware is new enough |
-| Local service log and History | Connects and calibrations stay in `Documents\DualShock Tools\` |
+| Local service log and History | Connects and calibrations stay in `Documents\DualShock Tools\`. **Export report** writes a PDF; **Show in folder** selects it in Explorer |
 
 ### Writes to the controller
 
@@ -110,7 +110,7 @@ Only official controllers are supported. Clone detection follows the original he
 1. Plug the controller in over USB. Run the exe. Press **Refresh**, then **Connect**.
 2. Confirm the device name, USB link, battery, controller drawing, touchpad, and **Live input**.
 3. Open **Controller info** and check firmware date, serial or Bluetooth address, board model, and NVS status.
-4. Open **History** after a connect. The service log records identity, and a later calibration adds before/after stick measurements. **Export report** writes a readable HTML file.
+4. Open **History** after a connect. The service log records identity, and a later calibration adds before/after stick measurements. **Export report** writes a printable A4 PDF. **Show in folder** opens that file in Explorer. **Export HTML** is still available as a secondary copy.
 5. The service log is `Documents\DualShock Tools\service-log.jsonl`. Each line includes a SHA-256 hash of the previous line. If that chain is broken, the app shows a warning and does not append further records.
 6. Only after the read-only checks, try center or range calibration. Click the **Stick center** or **Stick range** card. The arrow under those cards points to **Save changes permanently**.
 7. Permanent save, NVS unlock, finetune write, and reboot all require an explicit confirmation dialog.

@@ -5,11 +5,14 @@ use dualshock_tools::hid::{enumerate, open_detected, DetectedDevice, NativeDevic
 use dualshock_tools::protocol::input::{parse_input, InputState, Link, TOUCH_RAW_H, TOUCH_RAW_W};
 use dualshock_tools::protocol::nvs::NvStatus;
 use dualshock_tools::protocol::Model;
+use dualshock_tools::report_pdf;
+use dualshock_tools::reveal;
 use dualshock_tools::service_log::{
-    blank_record, collect_circularity, identity_from_info, measurement, service_dir, ControllerIdentity,
-    ServiceLog, StickMeasurement, CIRCULARITY_BINS,
+    blank_record, collect_circularity, identity_from_info, measurement, service_dir,
+    ControllerIdentity, ServiceLog, StickMeasurement, CIRCULARITY_BINS,
 };
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -74,10 +77,7 @@ impl LiveInput {
     }
 
     fn snapshot(&self) -> InputState {
-        self.state
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default()
+        self.state.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
     fn clear(&self) {
@@ -429,7 +429,12 @@ impl CalibWizard {
     }
 
     fn observe_sticks(&mut self, input: &InputState) {
-        observe_stick(&mut self.left_bins, &mut self.left_cycles, input.left.x, input.left.y);
+        observe_stick(
+            &mut self.left_bins,
+            &mut self.left_cycles,
+            input.left.x,
+            input.left.y,
+        );
         observe_stick(
             &mut self.right_bins,
             &mut self.right_cycles,
@@ -511,6 +516,8 @@ pub struct DualSenseApp {
     left_circ: [f32; CIRCULARITY_BINS],
     right_circ: [f32; CIRCULARITY_BINS],
     show_about: bool,
+    last_report_path: Option<PathBuf>,
+    show_export_dialog: bool,
 }
 
 impl DualSenseApp {
@@ -558,6 +565,8 @@ impl DualSenseApp {
             left_circ: [0.0; CIRCULARITY_BINS],
             right_circ: [0.0; CIRCULARITY_BINS],
             show_about: false,
+            last_report_path: None,
+            show_export_dialog: false,
         };
         app.open_service_log();
         app.apply_preview_if_requested();
@@ -657,7 +666,12 @@ impl DualSenseApp {
                         self.status = format!("Found {} controller(s).", self.devices.len());
                     }
                 }
-                Evt::Connected { name, model, pid, usb } => {
+                Evt::Connected {
+                    name,
+                    model,
+                    pid,
+                    usb,
+                } => {
                     self.connected = true;
                     self.device_name = name;
                     self.model = Some(model);
@@ -1004,20 +1018,19 @@ impl eframe::App for DualSenseApp {
                 .id_salt("main-scroll")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    match self.tab {
-                        Tab::Live => self.ui_live(ui),
-                        Tab::Info => self.ui_info(ui),
-                        Tab::Calibrate => self.ui_calib(ui),
-                        Tab::Advanced => self.ui_advanced(ui),
-                        Tab::History => self.ui_history(ui),
-                    }
+                .show(ui, |ui| match self.tab {
+                    Tab::Live => self.ui_live(ui),
+                    Tab::Info => self.ui_info(ui),
+                    Tab::Calibrate => self.ui_calib(ui),
+                    Tab::Advanced => self.ui_advanced(ui),
+                    Tab::History => self.ui_history(ui),
                 });
         });
 
         self.ui_confirm(ctx);
         self.ui_wizard(ctx);
         self.ui_about(ctx);
+        self.ui_export_dialog(ctx);
     }
 }
 
@@ -1048,7 +1061,9 @@ impl DualSenseApp {
         ui.horizontal_wrapped(|ui| {
             for (name, pressed) in &self.input.buttons {
                 let text = if *pressed {
-                    RichText::new(name).color(Color32::BLACK).background_color(Color32::LIGHT_BLUE)
+                    RichText::new(name)
+                        .color(Color32::BLACK)
+                        .background_color(Color32::LIGHT_BLUE)
                 } else {
                     RichText::new(name).weak()
                 };
@@ -1104,11 +1119,8 @@ impl DualSenseApp {
                     }
                 }
                 ui.label(
-                    RichText::new(format!(
-                        "Raw range 0–{} × 0–{}",
-                        TOUCH_RAW_W, TOUCH_RAW_H
-                    ))
-                    .weak(),
+                    RichText::new(format!("Raw range 0–{} × 0–{}", TOUCH_RAW_W, TOUCH_RAW_H))
+                        .weak(),
                 );
             });
         });
@@ -1117,7 +1129,10 @@ impl DualSenseApp {
     fn ui_info(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.calibrating(), |ui| {
             ui.horizontal(|ui| {
-                if ui.add_enabled(self.connected, egui::Button::new("Reload info")).clicked() {
+                if ui
+                    .add_enabled(self.connected, egui::Button::new("Reload info"))
+                    .clicked()
+                {
                     self.worker.send(Cmd::ReadInfo);
                 }
                 ui.checkbox(&mut self.show_extra, "Show extra fields");
@@ -1128,37 +1143,46 @@ impl DualSenseApp {
             return;
         };
         if info.info.is_clone {
-            ui.colored_label(error_color(ui), "This device looks like a clone. Calibration is disabled.");
+            ui.colored_label(
+                error_color(ui),
+                "This device looks like a clone. Calibration is disabled.",
+            );
         }
         if info.info.outdated_firmware {
-            ui.colored_label(warn_color(ui), "Firmware looks outdated (2020/2021). Update before calibrating.");
+            ui.colored_label(
+                warn_color(ui),
+                "Firmware looks outdated (2020/2021). Update before calibrating.",
+            );
         }
-            egui::Grid::new("info").striped(true).show(ui, |ui| {
-                for item in &info.info.items {
-                    if item.extra && !self.show_extra {
-                        continue;
-                    }
-                    ui.label(&item.key);
-                    if item.danger {
-                        ui.colored_label(error_color(ui), &item.value);
-                    } else {
-                        ui.label(&item.value);
-                    }
-                    ui.end_row();
+        egui::Grid::new("info").striped(true).show(ui, |ui| {
+            for item in &info.info.items {
+                if item.extra && !self.show_extra {
+                    continue;
                 }
-            });
-            if let Some(ft) = info.finetune {
-                ui.separator();
-                ui.label("In-memory stick finetune (read-only view):");
-                ui.monospace(format!("{ft:?}"));
+                ui.label(&item.key);
+                if item.danger {
+                    ui.colored_label(error_color(ui), &item.value);
+                } else {
+                    ui.label(&item.value);
+                }
+                ui.end_row();
             }
+        });
+        if let Some(ft) = info.finetune {
+            ui.separator();
+            ui.label("In-memory stick finetune (read-only view):");
+            ui.monospace(format!("{ft:?}"));
+        }
     }
 
     fn ui_calib(&mut self, ui: &mut egui::Ui) {
         ui.label("Calibration writes to RAM first. Unplug the controller to undo. Permanent save writes flash.");
         ui.label("Keep the battery connected and the cable seated. A disconnect during permanent save can brick the controller.");
         if !self.usb && self.connected {
-            ui.colored_label(warn_color(ui), "Bluetooth is live-view only. Plug in USB to calibrate.");
+            ui.colored_label(
+                warn_color(ui),
+                "Bluetooth is live-view only. Plug in USB to calibrate.",
+            );
         }
         let allowed = self.writes_allowed() && !self.calibrating();
         ui.add_enabled_ui(allowed, |ui| {
@@ -1293,7 +1317,9 @@ impl DualSenseApp {
     }
 
     fn ui_history(&mut self, ui: &mut egui::Ui) {
-        ui.label("Local service log. Records stay in Documents\\DualShock Tools and are not uploaded.");
+        ui.label(
+            "Local service log. Records stay in Documents\\DualShock Tools and are not uploaded.",
+        );
         if let Some(log) = &self.service_log {
             ui.label(format!("Log file: {}", log.path().display()));
             if !log.chain().ok {
@@ -1320,7 +1346,9 @@ impl DualSenseApp {
             .map(|log| log.summaries())
             .unwrap_or_default();
         if summaries.is_empty() {
-            ui.label("No controllers have been recorded yet. Connect a controller to start the log.");
+            ui.label(
+                "No controllers have been recorded yet. Connect a controller to start the log.",
+            );
             return;
         }
         if self.history_selected.is_none() {
@@ -1347,8 +1375,19 @@ impl DualSenseApp {
             return;
         };
         ui.separator();
-        if ui.button("Export report").clicked() {
-            self.export_history(&id);
+        ui.horizontal(|ui| {
+            if ui.button("Export report").clicked() {
+                self.export_history_pdf(&id);
+            }
+            if ui.button("Export HTML").clicked() {
+                self.export_history_html(&id);
+            }
+            if self.last_report_path.is_some() && ui.button("Show in folder").clicked() {
+                self.reveal_last_report();
+            }
+        });
+        if let Some(path) = &self.last_report_path {
+            ui.label(format!("Last export: {}", path.display()));
         }
         ui.label(RichText::new("Timeline").strong());
         let timeline = self
@@ -1362,7 +1401,9 @@ impl DualSenseApp {
                             "{}  {}  {}",
                             r.local,
                             r.kind,
-                            r.result.clone().unwrap_or_else(|| r.identity.connection.clone())
+                            r.result
+                                .clone()
+                                .unwrap_or_else(|| r.identity.connection.clone())
                         )
                     })
                     .collect::<Vec<_>>()
@@ -1397,24 +1438,101 @@ impl DualSenseApp {
         }
     }
 
-    fn export_history(&mut self, id: &str) {
-        let Some(log) = &self.service_log else {
-            return;
-        };
+    fn report_dest(&self, id: &str, extension: &str) -> Result<PathBuf, String> {
         let safe: String = id
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
-        let dest = match service_dir() {
-            Ok(dir) => dir.join("reports").join(format!("{safe}.html")),
+        Ok(service_dir()?
+            .join("reports")
+            .join(format!("{safe}.{extension}")))
+    }
+
+    fn export_history_pdf(&mut self, id: &str) {
+        let Some(log) = &self.service_log else {
+            return;
+        };
+        let dest = match self.report_dest(id, "pdf") {
+            Ok(dest) => dest,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        match report_pdf::export_pdf(log, id, &dest) {
+            Ok(()) => {
+                self.error = None;
+                self.status = format!("PDF report written to {}", dest.display());
+                self.last_report_path = Some(dest);
+                self.show_export_dialog = true;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn export_history_html(&mut self, id: &str) {
+        let Some(log) = &self.service_log else {
+            return;
+        };
+        let dest = match self.report_dest(id, "html") {
+            Ok(dest) => dest,
             Err(e) => {
                 self.error = Some(e);
                 return;
             }
         };
         match log.export_html(id, &dest) {
-            Ok(()) => self.status = format!("Report written to {}", dest.display()),
+            Ok(()) => {
+                self.error = None;
+                self.status = format!("HTML report written to {}", dest.display());
+                self.last_report_path = Some(dest);
+                self.show_export_dialog = true;
+            }
             Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn reveal_last_report(&mut self) {
+        let Some(path) = self.last_report_path.clone() else {
+            return;
+        };
+        match reveal::show_in_folder(&path) {
+            Ok(()) => {
+                self.error = None;
+                self.status = format!("Opened folder for {}", path.display());
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn ui_export_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_export_dialog {
+            return;
+        }
+        let Some(path) = self.last_report_path.clone() else {
+            self.show_export_dialog = false;
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Report exported")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("The report was written to:");
+                ui.label(path.display().to_string());
+                ui.horizontal(|ui| {
+                    if ui.button("Show in folder").clicked() {
+                        self.reveal_last_report();
+                    }
+                    if ui.button("Close").clicked() {
+                        self.show_export_dialog = false;
+                    }
+                });
+            });
+        if !open {
+            self.show_export_dialog = false;
         }
     }
 
@@ -1549,7 +1667,9 @@ impl DualSenseApp {
         let width = (monitor.x * 0.94).clamp(560.0, 1100.0);
         let height = (monitor.y * 0.88).clamp(380.0, 780.0);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(width, height)));
-        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(560.0, 380.0)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+            560.0, 380.0,
+        )));
     }
 
     fn arm_cross_gate(&mut self) {
@@ -1575,9 +1695,7 @@ impl DualSenseApp {
 
     fn poll_wizard_advance(&mut self, ctx: &egui::Context) -> bool {
         let cross = self.input.pressed("cross");
-        let key = ctx.input(|i| {
-            i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)
-        });
+        let key = ctx.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter));
         if key {
             ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
@@ -1611,7 +1729,11 @@ impl DualSenseApp {
             self.cross_down = self.input.pressed("cross");
             return;
         };
-        let title = self.wizard.as_ref().map(|w| w.title()).unwrap_or("Calibration");
+        let title = self
+            .wizard
+            .as_ref()
+            .map(|w| w.title())
+            .unwrap_or("Calibration");
         let advance = self.poll_wizard_advance(ctx);
         let mut close = false;
         let mut start_center = false;
@@ -2014,7 +2136,9 @@ fn stick_guide(wiz: &CalibWizard) -> StickGuide {
             y: 0.78,
             label: "Move both sticks to the BOTTOM-RIGHT target, then release to center",
         },
-        (WizardKind::Center, WizardPhase::Welcome | WizardPhase::Busy, _) => StickGuide::CenterRelease,
+        (WizardKind::Center, WizardPhase::Welcome | WizardPhase::Busy, _) => {
+            StickGuide::CenterRelease
+        }
         (WizardKind::Range, WizardPhase::Sampling | WizardPhase::Welcome, _) => StickGuide::Range,
         _ => StickGuide::None,
     }
@@ -2130,7 +2254,10 @@ fn draw_touchpad(ui: &mut egui::Ui, input: &InputState) {
     };
     painter.rect_filled(rect, 6.0, fill);
     painter.rect_stroke(rect, 6.0, Stroke::new(1.5_f32, Color32::GRAY));
-    let colors = [Color32::from_rgb(33, 150, 243), Color32::from_rgb(233, 30, 99)];
+    let colors = [
+        Color32::from_rgb(33, 150, 243),
+        Color32::from_rgb(233, 30, 99),
+    ];
     for (i, pt) in input.touch.iter().enumerate() {
         if !pt.active {
             continue;
@@ -2293,7 +2420,11 @@ fn calib_card(
             ui.label(body);
             ui.label(RichText::new(action).strong());
         });
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let response = ui.interact(inner.response.rect, id, sense);
     let next = if !enabled {
         0
