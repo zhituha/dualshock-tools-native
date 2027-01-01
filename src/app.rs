@@ -900,6 +900,7 @@ impl eframe::App for DualSenseApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.fit_window_to_monitor(ctx);
         self.poll();
+        self.handle_ui_scale_shortcuts(ctx);
         ctx.set_zoom_factor(self.settings.ui_scale);
         log_scale_once(ctx);
         if self.connected {
@@ -990,7 +991,12 @@ impl eframe::App for DualSenseApp {
             if let Some(err) = &self.error {
                 ui.colored_label(error_color(ui), err);
             }
-            ui.label(&self.status);
+            ui.horizontal(|ui| {
+                ui.label(&self.status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.ui_scale_footer(ui);
+                });
+            });
             ui.label(
                 RichText::new("Based on DualShock Tools (MIT, the_al). Writes can permanently change controller flash.")
                     .small()
@@ -1303,19 +1309,6 @@ impl DualSenseApp {
                     }
                 }
                 ui.label("Inter is embedded and OFL-licensed. System prefers Segoe UI Variable Text, then Segoe UI.");
-                ui.separator();
-                ui.label("UI scale");
-                let mut percent = self.settings.ui_scale * 100.0;
-                if ui
-                    .add(egui::Slider::new(&mut percent, 90.0..=150.0).suffix("%"))
-                    .changed()
-                {
-                    self.settings.ui_scale = (percent / 100.0).clamp(
-                        crate::ui_settings::MIN_UI_SCALE,
-                        crate::ui_settings::MAX_UI_SCALE,
-                    );
-                    changed = true;
-                }
                 if ui.button("Close").clicked() {
                     self.show_settings = false;
                 }
@@ -1326,10 +1319,90 @@ impl DualSenseApp {
         if changed {
             self.settings = self.settings.clone().clamped();
             crate::fonts::install(ctx, self.settings.font);
-            ctx.set_zoom_factor(self.settings.ui_scale);
             if let Err(e) = crate::ui_settings::save(&self.settings) {
                 self.error = Some(e);
             }
+        }
+    }
+
+    fn handle_ui_scale_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::gui_zoom::kb_shortcuts;
+        let mut zoom_in = false;
+        let mut zoom_out = false;
+        let mut reset = false;
+        ctx.input_mut(|input| {
+            if input.consume_shortcut(&kb_shortcuts::ZOOM_RESET) {
+                reset = true;
+            } else if input.consume_shortcut(&kb_shortcuts::ZOOM_IN)
+                || input.consume_shortcut(&kb_shortcuts::ZOOM_IN_SECONDARY)
+            {
+                zoom_in = true;
+            } else if input.consume_shortcut(&kb_shortcuts::ZOOM_OUT) {
+                zoom_out = true;
+            }
+        });
+        if reset {
+            self.settings.reset_zoom();
+            self.persist_ui_scale(ctx);
+        } else if zoom_in {
+            self.settings.zoom_in();
+            self.persist_ui_scale(ctx);
+        } else if zoom_out {
+            self.settings.zoom_out();
+            self.persist_ui_scale(ctx);
+        }
+    }
+
+    fn ui_scale_footer(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let at_max = self.settings.ui_scale >= crate::ui_settings::MAX_UI_SCALE;
+        let at_min = self.settings.ui_scale <= crate::ui_settings::MIN_UI_SCALE;
+        if ui
+            .add_enabled(!at_max, egui::Button::new("+").small())
+            .on_hover_text("Zoom in (Ctrl++)")
+            .clicked()
+        {
+            self.settings.zoom_in();
+            self.persist_ui_scale(ui.ctx());
+        }
+        let percent = (self.settings.ui_scale * 100.0).round();
+        if ui
+            .add(egui::Button::new(format!("{percent:.0}%")).small().frame(false))
+            .on_hover_text("Reset UI scale to 100% (Ctrl+0)")
+            .clicked()
+        {
+            self.settings.reset_zoom();
+            self.persist_ui_scale(ui.ctx());
+        }
+        let mut slider_percent = percent;
+        let slider = egui::Slider::new(&mut slider_percent, 90.0..=150.0)
+            .show_value(false)
+            .trailing_fill(true);
+        if ui
+            .add_sized([88.0, 16.0], slider)
+            .on_hover_text("UI scale, 90% to 150%")
+            .changed()
+        {
+            self.settings.set_ui_scale(slider_percent / 100.0);
+            self.persist_ui_scale(ui.ctx());
+        }
+        if ui
+            .add_enabled(!at_min, egui::Button::new("-").small())
+            .on_hover_text("Zoom out (Ctrl+-)")
+            .clicked()
+        {
+            self.settings.zoom_out();
+            self.persist_ui_scale(ui.ctx());
+        }
+        ui.label(RichText::new("Scale").small().weak())
+            .on_hover_text("UI scale. Ctrl++, Ctrl+-, Ctrl+0.");
+    }
+
+    fn persist_ui_scale(&mut self, ctx: &egui::Context) {
+        self.settings = self.settings.clone().clamped();
+        ctx.set_zoom_factor(self.settings.ui_scale);
+        if let Err(e) = crate::ui_settings::save(&self.settings) {
+            self.error = Some(e);
         }
     }
 
@@ -2214,6 +2287,7 @@ pub fn apply_ui_style(ctx: &egui::Context) {
     let settings = crate::ui_settings::load();
     crate::fonts::install(ctx, settings.font);
     ctx.set_zoom_factor(settings.ui_scale);
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
     if let Ok(theme) = std::env::var("DUALSHOCK_TOOLS_THEME") {
         match theme.as_str() {
             "light" => ctx.set_theme(egui::ThemePreference::Light),

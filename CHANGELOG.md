@@ -9,7 +9,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Changed
 
-- The Windows UI prefers Segoe UI Variable Text, then Segoe UI, then embedded Inter. Settings can switch the UI font to embedded Inter and set UI scale from 90% to 150%. Those choices are saved in `Documents\DualShock Tools\settings.json`.
+- The Windows UI prefers Segoe UI Variable Text, then Segoe UI, then embedded Inter. Settings can switch the UI font to embedded Inter. A compact footer control sets UI scale from 90% to 150%, with Ctrl+Plus, Ctrl+Minus, and Ctrl+0 shortcuts. Font and scale are saved in `Documents\DualShock Tools\settings.json`.
 - The Windows executable now declares Per-Monitor V2 DPI awareness in its application manifest.
 
 ## [0.5.0] - 2027-01-01

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub const MIN_UI_SCALE: f32 = 0.90;
 pub const MAX_UI_SCALE: f32 = 1.50;
 pub const DEFAULT_UI_SCALE: f32 = 1.0;
+pub const UI_SCALE_STEP: f32 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -47,9 +48,34 @@ impl UiSettings {
         if !self.ui_scale.is_finite() {
             self.ui_scale = DEFAULT_UI_SCALE;
         }
-        self.ui_scale = self.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+        self.ui_scale = snap_ui_scale(self.ui_scale);
         self
     }
+
+    pub fn zoom_in(&mut self) {
+        self.ui_scale = snap_ui_scale(self.ui_scale + UI_SCALE_STEP);
+    }
+
+    pub fn zoom_out(&mut self) {
+        self.ui_scale = snap_ui_scale(self.ui_scale - UI_SCALE_STEP);
+    }
+
+    pub fn reset_zoom(&mut self) {
+        self.ui_scale = DEFAULT_UI_SCALE;
+    }
+
+    pub fn set_ui_scale(&mut self, scale: f32) {
+        self.ui_scale = if scale.is_finite() {
+            snap_ui_scale(scale)
+        } else {
+            DEFAULT_UI_SCALE
+        };
+    }
+}
+
+fn snap_ui_scale(scale: f32) -> f32 {
+    let rounded = (scale * 100.0).round() / 100.0;
+    rounded.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
 }
 
 fn default_ui_scale() -> f32 {
@@ -117,5 +143,28 @@ mod tests {
         save_to(&path, &too_big).unwrap();
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded.ui_scale, MAX_UI_SCALE);
+    }
+
+    #[test]
+    fn zoom_steps_stay_inside_the_allowed_range() {
+        let mut settings = UiSettings::default();
+        settings.zoom_out();
+        assert!((settings.ui_scale - 0.95).abs() < f32::EPSILON);
+        for _ in 0..20 {
+            settings.zoom_out();
+        }
+        assert_eq!(settings.ui_scale, MIN_UI_SCALE);
+
+        settings.reset_zoom();
+        assert_eq!(settings.ui_scale, DEFAULT_UI_SCALE);
+        for _ in 0..20 {
+            settings.zoom_in();
+        }
+        assert_eq!(settings.ui_scale, MAX_UI_SCALE);
+
+        settings.set_ui_scale(1.23);
+        assert!((settings.ui_scale - 1.23).abs() < f32::EPSILON);
+        settings.zoom_in();
+        assert!((settings.ui_scale - 1.28).abs() < f32::EPSILON);
     }
 }
