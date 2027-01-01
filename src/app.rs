@@ -516,6 +516,8 @@ pub struct DualSenseApp {
     left_circ: [f32; CIRCULARITY_BINS],
     right_circ: [f32; CIRCULARITY_BINS],
     show_about: bool,
+    show_settings: bool,
+    settings: crate::ui_settings::UiSettings,
     last_report_path: Option<PathBuf>,
     show_export_dialog: bool,
 }
@@ -565,6 +567,8 @@ impl DualSenseApp {
             left_circ: [0.0; CIRCULARITY_BINS],
             right_circ: [0.0; CIRCULARITY_BINS],
             show_about: false,
+            show_settings: false,
+            settings: crate::ui_settings::load(),
             last_report_path: None,
             show_export_dialog: false,
         };
@@ -910,6 +914,9 @@ impl eframe::App for DualSenseApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.fit_window_to_monitor(ctx);
         self.poll();
+        self.handle_ui_scale_shortcuts(ctx);
+        ctx.set_zoom_factor(self.settings.ui_scale);
+        log_scale_once(ctx);
         if self.connected {
             ctx.request_repaint_after(Duration::from_millis(8));
         } else {
@@ -927,6 +934,9 @@ impl eframe::App for DualSenseApp {
                     ui.separator();
                     if ui.button("About").clicked() {
                         self.show_about = true;
+                    }
+                    if ui.button("Settings").clicked() {
+                        self.show_settings = true;
                     }
                     if ui.button("Refresh").clicked() {
                         self.worker.send(Cmd::Refresh);
@@ -995,7 +1005,12 @@ impl eframe::App for DualSenseApp {
             if let Some(err) = &self.error {
                 ui.colored_label(error_color(ui), err);
             }
-            ui.label(&self.status);
+            ui.horizontal(|ui| {
+                ui.label(&self.status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.ui_scale_footer(ui);
+                });
+            });
             ui.label(
                 RichText::new("Based on DualShock Tools (MIT, the_al). Writes can permanently change controller flash.")
                     .small()
@@ -1030,6 +1045,7 @@ impl eframe::App for DualSenseApp {
         self.ui_confirm(ctx);
         self.ui_wizard(ctx);
         self.ui_about(ctx);
+        self.ui_settings(ctx);
         self.ui_export_dialog(ctx);
     }
 }
@@ -1292,6 +1308,128 @@ impl DualSenseApp {
         self.log_warning = None;
     }
 
+    fn ui_settings(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let mut changed = false;
+        egui::Window::new("Settings")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("UI font");
+                for choice in [
+                    crate::ui_settings::UiFontChoice::Inter,
+                    crate::ui_settings::UiFontChoice::System,
+                ] {
+                    if ui
+                        .radio_value(&mut self.settings.font, choice, choice.label())
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+                ui.label("Inter is embedded and OFL-licensed. System prefers Segoe UI Variable Text, then Segoe UI.");
+                if ui.button("Close").clicked() {
+                    self.show_settings = false;
+                }
+            });
+        if !open {
+            self.show_settings = false;
+        }
+        if changed {
+            self.settings = self.settings.clone().clamped();
+            crate::fonts::install(ctx, self.settings.font);
+            if let Err(e) = crate::ui_settings::save(&self.settings) {
+                self.error = Some(e);
+            }
+        }
+    }
+
+    fn handle_ui_scale_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::gui_zoom::kb_shortcuts;
+        let mut zoom_in = false;
+        let mut zoom_out = false;
+        let mut reset = false;
+        ctx.input_mut(|input| {
+            if input.consume_shortcut(&kb_shortcuts::ZOOM_RESET) {
+                reset = true;
+            } else if input.consume_shortcut(&kb_shortcuts::ZOOM_IN)
+                || input.consume_shortcut(&kb_shortcuts::ZOOM_IN_SECONDARY)
+            {
+                zoom_in = true;
+            } else if input.consume_shortcut(&kb_shortcuts::ZOOM_OUT) {
+                zoom_out = true;
+            }
+        });
+        if reset {
+            self.settings.reset_zoom();
+            self.persist_ui_scale(ctx);
+        } else if zoom_in {
+            self.settings.zoom_in();
+            self.persist_ui_scale(ctx);
+        } else if zoom_out {
+            self.settings.zoom_out();
+            self.persist_ui_scale(ctx);
+        }
+    }
+
+    fn ui_scale_footer(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let at_max = self.settings.ui_scale >= crate::ui_settings::MAX_UI_SCALE;
+        let at_min = self.settings.ui_scale <= crate::ui_settings::MIN_UI_SCALE;
+        if ui
+            .add_enabled(!at_max, egui::Button::new("+").small())
+            .on_hover_text("Zoom in (Ctrl++)")
+            .clicked()
+        {
+            self.settings.zoom_in();
+            self.persist_ui_scale(ui.ctx());
+        }
+        let percent = (self.settings.ui_scale * 100.0).round();
+        if ui
+            .add(egui::Button::new(format!("{percent:.0}%")).small().frame(false))
+            .on_hover_text("Reset UI scale to 100% (Ctrl+0)")
+            .clicked()
+        {
+            self.settings.reset_zoom();
+            self.persist_ui_scale(ui.ctx());
+        }
+        let mut slider_percent = percent;
+        let slider = egui::Slider::new(&mut slider_percent, 90.0..=150.0)
+            .show_value(false)
+            .trailing_fill(true);
+        if ui
+            .add_sized([88.0, 16.0], slider)
+            .on_hover_text("UI scale, 90% to 150%")
+            .changed()
+        {
+            self.settings.set_ui_scale(slider_percent / 100.0);
+            self.persist_ui_scale(ui.ctx());
+        }
+        if ui
+            .add_enabled(!at_min, egui::Button::new("-").small())
+            .on_hover_text("Zoom out (Ctrl+-)")
+            .clicked()
+        {
+            self.settings.zoom_out();
+            self.persist_ui_scale(ui.ctx());
+        }
+        ui.label(RichText::new("Scale").small().weak())
+            .on_hover_text("UI scale. Ctrl++, Ctrl+-, Ctrl+0.");
+    }
+
+    fn persist_ui_scale(&mut self, ctx: &egui::Context) {
+        self.settings = self.settings.clone().clamped();
+        ctx.set_zoom_factor(self.settings.ui_scale);
+        if let Err(e) = crate::ui_settings::save(&self.settings) {
+            self.error = Some(e);
+        }
+    }
+
     fn ui_about(&mut self, ctx: &egui::Context) {
         if !self.show_about {
             return;
@@ -1321,7 +1459,9 @@ impl DualSenseApp {
             "Local service log. Records stay in Documents\\DualShock Tools and are not uploaded.",
         );
         if let Some(log) = &self.service_log {
-            ui.label(format!("Log file: {}", log.path().display()));
+            ui.label(
+                egui::RichText::new(format!("Log file: {}", log.path().display())).monospace(),
+            );
             if !log.chain().ok {
                 ui.colored_label(
                     error_color(ui),
@@ -2271,6 +2411,10 @@ fn draw_touchpad(ui: &mut egui::Ui, input: &InputState) {
 /// Apply scrollbars and contrast colors for both the light and dark themes.
 /// egui follows the system theme, so a light Windows theme must stay readable.
 pub fn apply_ui_style(ctx: &egui::Context) {
+    let settings = crate::ui_settings::load();
+    crate::fonts::install(ctx, settings.font);
+    ctx.set_zoom_factor(settings.ui_scale);
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
     if let Ok(theme) = std::env::var("DUALSHOCK_TOOLS_THEME") {
         match theme.as_str() {
             "light" => ctx.set_theme(egui::ThemePreference::Light),
@@ -2294,6 +2438,18 @@ pub fn apply_ui_style(ctx: &egui::Context) {
             }
         });
     }
+}
+
+fn log_scale_once(ctx: &egui::Context) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let native = ctx.native_pixels_per_point().unwrap_or(ppp);
+    dualshock_tools::diag::info(&format!(
+        "display scale pixels_per_point={ppp:.3} native_pixels_per_point={native:.3}"
+    ));
 }
 
 fn warn_color(ui: &egui::Ui) -> Color32 {
