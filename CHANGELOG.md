@@ -7,6 +7,16 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+
+- History **Export report** writes a printable A4 PDF with controller identity, session timeline, calibration before/after measurements, RAM-only versus permanent-save status, hash-chain verification, generation date, and app version. Report text is English/Latin and uses a built-in PDF font.
+- After an export, **Show in folder** opens the file manager with the report selected. The same action is offered in the export confirmation dialog. Paths with spaces and Cyrillic characters, such as `C:\Users\Еугене`, are handled with Unicode Windows APIs.
+
+### Changed
+
+- The default History report is PDF. HTML export remains available as a secondary option.
+- Added [BUILD.md](BUILD.md) with Windows, Linux, and macOS build-from-source notes. Official releases remain Windows-only.
+
 ## [0.5.0] - 2027-01-01
 
 First versioned Windows release of the native DualShock Tools desktop app.

@@ -372,7 +372,7 @@ fn item(info: &DeviceInfo, key: &str) -> Option<String> {
         .map(|i| i.value.clone())
 }
 
-fn record_detail(record: &LogRecord) -> String {
+pub(crate) fn record_detail(record: &LogRecord) -> String {
     let mut parts = vec![format!("connection {}", record.identity.connection)];
     if let Some(cal) = &record.calibration {
         parts.push(format!("calibration {cal}"));
@@ -395,7 +395,7 @@ fn record_detail(record: &LogRecord) -> String {
     parts.join("; ")
 }
 
-fn measurement_text(m: &StickMeasurement) -> String {
+pub(crate) fn measurement_text(m: &StickMeasurement) -> String {
     let mut text = format!(
         "L center {:+.3},{:+.3} offset {:.3}",
         m.left_center.x, m.left_center.y, m.left_center.offset
