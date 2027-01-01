@@ -16,13 +16,27 @@ pub struct LoadedFonts {
     pub mono_source: String,
 }
 
-pub fn install(ctx: &egui::Context) -> LoadedFonts {
-    let ui = load_first(&ui_candidates(), INTER_REGULAR, "Inter Regular (embedded)");
-    let heading = load_first(
-        &heading_candidates(),
-        INTER_SEMIBOLD,
-        "Inter SemiBold (embedded)",
-    );
+pub fn install(ctx: &egui::Context, choice: crate::ui_settings::UiFontChoice) -> LoadedFonts {
+    let (ui, heading) = match choice {
+        crate::ui_settings::UiFontChoice::Inter => (
+            FontChoice {
+                bytes: INTER_REGULAR.to_vec(),
+                source: "Inter Regular (embedded)".into(),
+            },
+            FontChoice {
+                bytes: INTER_SEMIBOLD.to_vec(),
+                source: "Inter SemiBold (embedded)".into(),
+            },
+        ),
+        crate::ui_settings::UiFontChoice::System => (
+            load_first(&ui_candidates(), INTER_REGULAR, "Inter Regular (embedded)"),
+            load_first(
+                &heading_candidates(),
+                INTER_SEMIBOLD,
+                "Inter SemiBold (embedded)",
+            ),
+        ),
+    };
     let mono = load_first(
         &mono_candidates(),
         CASCADIA_MONO,
@@ -120,11 +134,22 @@ fn windows_fonts_dir() -> PathBuf {
 }
 
 fn ui_candidates() -> Vec<PathBuf> {
-    system_candidates(&["segoeui.ttf", "SegoeUI.ttf"])
+    system_candidates(&[
+        "SegoeUIVariable.ttf",
+        "segoeuivariable.ttf",
+        "segoeui.ttf",
+        "SegoeUI.ttf",
+    ])
 }
 
 fn heading_candidates() -> Vec<PathBuf> {
-    system_candidates(&["seguisb.ttf", "SegoeUISemibold.ttf", "segoeuib.ttf"])
+    system_candidates(&[
+        "SegoeUIVariable.ttf",
+        "segoeuivariable.ttf",
+        "seguisb.ttf",
+        "SegoeUISemibold.ttf",
+        "segoeuib.ttf",
+    ])
 }
 
 fn mono_candidates() -> Vec<PathBuf> {
@@ -166,6 +191,7 @@ mod tests {
     fn windows_font_candidates_prefer_segoe_and_cascadia() {
         if cfg!(windows) {
             let ui = ui_candidates();
+            assert!(ui.first().is_some_and(|p| p.ends_with("SegoeUIVariable.ttf")));
             assert!(ui.iter().any(|p| p.ends_with("segoeui.ttf")));
             let heading = heading_candidates();
             assert!(heading.iter().any(|p| p.ends_with("seguisb.ttf")));

@@ -511,6 +511,8 @@ pub struct DualSenseApp {
     left_circ: [f32; CIRCULARITY_BINS],
     right_circ: [f32; CIRCULARITY_BINS],
     show_about: bool,
+    show_settings: bool,
+    settings: crate::ui_settings::UiSettings,
 }
 
 impl DualSenseApp {
@@ -558,6 +560,8 @@ impl DualSenseApp {
             left_circ: [0.0; CIRCULARITY_BINS],
             right_circ: [0.0; CIRCULARITY_BINS],
             show_about: false,
+            show_settings: false,
+            settings: crate::ui_settings::load(),
         };
         app.open_service_log();
         app.apply_preview_if_requested();
@@ -896,6 +900,7 @@ impl eframe::App for DualSenseApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.fit_window_to_monitor(ctx);
         self.poll();
+        ctx.set_zoom_factor(self.settings.ui_scale);
         log_scale_once(ctx);
         if self.connected {
             ctx.request_repaint_after(Duration::from_millis(8));
@@ -914,6 +919,9 @@ impl eframe::App for DualSenseApp {
                     ui.separator();
                     if ui.button("About").clicked() {
                         self.show_about = true;
+                    }
+                    if ui.button("Settings").clicked() {
+                        self.show_settings = true;
                     }
                     if ui.button("Refresh").clicked() {
                         self.worker.send(Cmd::Refresh);
@@ -1019,6 +1027,7 @@ impl eframe::App for DualSenseApp {
         self.ui_confirm(ctx);
         self.ui_wizard(ctx);
         self.ui_about(ctx);
+        self.ui_settings(ctx);
     }
 }
 
@@ -1267,6 +1276,61 @@ impl DualSenseApp {
         self.history_selected = Some(identity.id);
         self.service_log = Some(log);
         self.log_warning = None;
+    }
+
+    fn ui_settings(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let mut changed = false;
+        egui::Window::new("Settings")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("UI font");
+                for choice in [
+                    crate::ui_settings::UiFontChoice::System,
+                    crate::ui_settings::UiFontChoice::Inter,
+                ] {
+                    if ui
+                        .radio_value(&mut self.settings.font, choice, choice.label())
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+                ui.label("Inter is embedded and OFL-licensed. System prefers Segoe UI Variable Text, then Segoe UI.");
+                ui.separator();
+                ui.label("UI scale");
+                let mut percent = self.settings.ui_scale * 100.0;
+                if ui
+                    .add(egui::Slider::new(&mut percent, 90.0..=150.0).suffix("%"))
+                    .changed()
+                {
+                    self.settings.ui_scale = (percent / 100.0).clamp(
+                        crate::ui_settings::MIN_UI_SCALE,
+                        crate::ui_settings::MAX_UI_SCALE,
+                    );
+                    changed = true;
+                }
+                if ui.button("Close").clicked() {
+                    self.show_settings = false;
+                }
+            });
+        if !open {
+            self.show_settings = false;
+        }
+        if changed {
+            self.settings = self.settings.clone().clamped();
+            crate::fonts::install(ctx, self.settings.font);
+            ctx.set_zoom_factor(self.settings.ui_scale);
+            if let Err(e) = crate::ui_settings::save(&self.settings) {
+                self.error = Some(e);
+            }
+        }
     }
 
     fn ui_about(&mut self, ctx: &egui::Context) {
@@ -2147,7 +2211,9 @@ fn draw_touchpad(ui: &mut egui::Ui, input: &InputState) {
 /// Apply scrollbars and contrast colors for both the light and dark themes.
 /// egui follows the system theme, so a light Windows theme must stay readable.
 pub fn apply_ui_style(ctx: &egui::Context) {
-    crate::fonts::install(ctx);
+    let settings = crate::ui_settings::load();
+    crate::fonts::install(ctx, settings.font);
+    ctx.set_zoom_factor(settings.ui_scale);
     if let Ok(theme) = std::env::var("DUALSHOCK_TOOLS_THEME") {
         match theme.as_str() {
             "light" => ctx.set_theme(egui::ThemePreference::Light),
