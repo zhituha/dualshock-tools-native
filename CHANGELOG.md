@@ -7,6 +7,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Changed
+
+- The Windows UI loads Segoe UI, Segoe UI Semibold, and Cascadia Mono or Consolas when those fonts are installed, with embedded Inter and Cascadia Mono fallbacks. Default text is slightly larger so labels stay sharp at 100% and fractional display scaling.
+- The Windows executable now declares Per-Monitor V2 DPI awareness in its application manifest.
+
 ## [0.5.0] - 2027-01-01
 
 First versioned Windows release of the native DualShock Tools desktop app.

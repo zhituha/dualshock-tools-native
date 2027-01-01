@@ -18,6 +18,22 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let rc_path = out_dir.join("dualshock-tools.rc");
     let res_path = out_dir.join("dualshock-tools.res");
+    let manifest_path = out_dir.join("dualshock-tools.manifest");
+
+    fs::write(
+        &manifest_path,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#,
+    )
+    .expect("write dpi manifest");
 
     let rc = format!(
         r#"1 VERSIONINFO
@@ -48,12 +64,14 @@ BEGIN
         VALUE "Translation", 0x409, 1200
     END
 END
+1 RT_MANIFEST "{manifest}"
 "#,
         fv0 = quad[0],
         fv1 = quad[1],
         fv2 = quad[2],
         fv3 = quad[3],
         version = version,
+        manifest = manifest_path.display().to_string().replace('\\', "/"),
     );
     fs::write(&rc_path, rc).expect("write version resource");
     compile_resource(&rc_path, &res_path);

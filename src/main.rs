@@ -2,6 +2,7 @@
 
 mod app;
 mod controller_view;
+mod fonts;
 
 use app::DualSenseApp;
 use dualshock_tools::diag;

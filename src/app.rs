@@ -896,6 +896,7 @@ impl eframe::App for DualSenseApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.fit_window_to_monitor(ctx);
         self.poll();
+        log_scale_once(ctx);
         if self.connected {
             ctx.request_repaint_after(Duration::from_millis(8));
         } else {
@@ -1295,7 +1296,9 @@ impl DualSenseApp {
     fn ui_history(&mut self, ui: &mut egui::Ui) {
         ui.label("Local service log. Records stay in Documents\\DualShock Tools and are not uploaded.");
         if let Some(log) = &self.service_log {
-            ui.label(format!("Log file: {}", log.path().display()));
+            ui.label(
+                egui::RichText::new(format!("Log file: {}", log.path().display())).monospace(),
+            );
             if !log.chain().ok {
                 ui.colored_label(
                     error_color(ui),
@@ -2144,6 +2147,7 @@ fn draw_touchpad(ui: &mut egui::Ui, input: &InputState) {
 /// Apply scrollbars and contrast colors for both the light and dark themes.
 /// egui follows the system theme, so a light Windows theme must stay readable.
 pub fn apply_ui_style(ctx: &egui::Context) {
+    crate::fonts::install(ctx);
     if let Ok(theme) = std::env::var("DUALSHOCK_TOOLS_THEME") {
         match theme.as_str() {
             "light" => ctx.set_theme(egui::ThemePreference::Light),
@@ -2167,6 +2171,18 @@ pub fn apply_ui_style(ctx: &egui::Context) {
             }
         });
     }
+}
+
+fn log_scale_once(ctx: &egui::Context) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let native = ctx.native_pixels_per_point().unwrap_or(ppp);
+    dualshock_tools::diag::info(&format!(
+        "display scale pixels_per_point={ppp:.3} native_pixels_per_point={native:.3}"
+    ));
 }
 
 fn warn_color(ui: &egui::Ui) -> Color32 {
