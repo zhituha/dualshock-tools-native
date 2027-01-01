@@ -1,0 +1,44 @@
+# Original JS → native Rust mapping
+
+Reference: [dualshock-tools/dualshock-tools.github.io](https://github.com/dualshock-tools/dualshock-tools.github.io) (MIT, Copyright (c) 2024 the_al).
+
+WebHID `sendFeatureReport(id, data)` sends `data` without the report ID. hidapi and this crate include the report ID as byte 0. WebHID `receiveFeatureReport` in Chrome returns a buffer that **includes** the report ID; hidapi does the same. Input reports in the original JS (`oninputreport`) **omit** the report ID; `protocol::input::normalize_input` strips it (and Bluetooth headers) so the original byte offsets still apply.
+
+| Original JS | Native module | Notes |
+| --- | --- | --- |
+| `js/controllers/controller-factory.js` `getSupportedModels` | `protocol::{SONY_VID, SUPPORTED_PIDS, Model}` | Same VID/PID list |
+| `js/controllers/base-controller.js` `alloc_req` | `protocol::feature::alloc_feature` | Pads to USB HID report size |
+| `js/controllers/base-controller.js` `sendFeatureReport` / `receiveFeatureReport` | `hid::NativeDevice` | hidapi `send_feature_report` / `get_feature_report` |
+| `js/controllers/ds4-controller.js` `getInfo` | `device::Session::read_ds4_info`, `protocol::info::parse_ds4_info_a3` | Feature 0xA3, clone probe 0x81 |
+| `js/controllers/ds4-controller.js` `nvsLock` / `nvsUnlock` | `protocol::nvs::ds4_nvs_*` | `[0xA0, 10, 1, 0]` / `[0xA0, 10, 2, 0x3e, 0x71, 0x7f, 0x89]` |
+| `js/controllers/ds4-controller.js` `queryNvStatus` | `protocol::nvs::parse_ds4_nv_status` | SET 0x08 `[0xff,0,12]`, GET 0x11 byte 1 |
+| `js/controllers/ds4-controller.js` `calibrateSticks*` / `calibrateRange*` | `protocol::calib` + `Session::calibrate_*` | SET 0x90, GET 0x91/0x92, 200 ms delay |
+| `js/controllers/ds4-controller.js` `reset` | `protocol::nvs::ds4_reset` | `[0xA0, 4, 1, 0]` |
+| `js/controllers/ds4-controller.js` `parseBatteryStatus` | `protocol::input::parse_ds4_battery` | Payload byte 29 |
+| `js/controllers/ds4-controller.js` `hwToBoardModel` / `isRare` | `protocol::info::ds4_board_model` | Same HW high-byte table |
+| `js/controllers/ds5-controller.js` `_getInfo` | `Session::read_ds5_info`, `parse_ds5_info_20` | Feature 0x20, 64 bytes |
+| `js/controllers/ds5-controller.js` `testCommand` / `getSystemInfo` | `Session::test_command` | SET 0x80, poll 0x81 until status 2 |
+| `js/controllers/ds5-controller.js` `nvsLock` / `nvsUnlock` | `protocol::nvs::ds5_nvs_*` | Unlock password `101, 50, 64, 12` |
+| `js/controllers/ds5-controller.js` `queryNvStatus` | `parse_ds5_nv_status` | `getUint32(1, false)` words `0x03030201` / `0x03030200` / `0x15010100` |
+| `js/controllers/ds5-controller.js` `calibrateSticks*` / `calibrateRange*` | `protocol::calib` | SET 0x82, GET 0x83 status words |
+| `js/controllers/ds5-controller.js` `detectClone` | `Session::read_ds5_info` | Future build year or missing finetune reply |
+| `js/controllers/ds5-controller.js` `getInMemoryModuleData` / `writeFinetuneData` | `protocol::nvs::{ds5_read_finetune, write_finetune, parse_finetune_reply}` | `[12,2]` read, `[12,1,...]` write |
+| `js/controllers/ds5-controller.js` `readTelemetry` | `Session::read_telemetry` | Device 0x70, six 56-byte pages |
+| `js/controllers/ds5-controller.js` `ds5_color` / `hwToBoardModel` | `protocol::info::{ds5_color, ds5_board_model}` | Serial chars 5–6 |
+| `js/controllers/ds5-edge-controller.js` `calibrateSticksEnd` / `calibrateRangeEnd` | `check_center_end` / `check_range_end` | End command sent twice |
+| `js/controllers/ds5-edge-controller.js` `flashModules` | `Session::flash_edge_modules` | Unlock modules, NVS, rewrite finetune, lock |
+| `js/controllers/vr2-controller.js` | Same DS5 command set | One stick; experimental, as in the original |
+| `js/controller-manager.js` `_recordButtonStates` | `protocol::input::parse_input` | Axis formula `(v - 127.5) / 128` |
+| `js/controller-manager.js` `calibrateRangeOnClose` | `range_end_is_benign` | Codes 3/4/5 treated as completed |
+| `js/core.js` `continue_connection` USB check | Worker connect path | USB payload 63 bytes / hidapi 64 |
+| `js/modals/calib-center-modal.js` | GUI Calibration tab | Begin / sample / store, plus quick 5-sample path |
+| `js/modals/calib-range-modal.js` | GUI Calibration tab | Begin, rotate, end |
+| `js/utils.js` `format_mac_from_view` | `protocol::feature::format_mac` | Six bytes reversed |
+
+## Intentionally not ported (yet)
+
+- Quick tests (haptics, speaker, mic, lights) and output-report LED/rumble
+- Full finetune UI (circularity editor); RAM read/write of the 12 values is present
+- Calibration history restore from `localStorage`
+- Multi-language UI, analytics (`the.al` telemetry)
+- WebHID / browser connection flow

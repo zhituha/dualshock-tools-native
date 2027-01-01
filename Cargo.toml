@@ -1,0 +1,29 @@
+[package]
+name = "dualshock-tools"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Native Windows desktop reimplementation of DualShock Tools for Sony controllers"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+eframe = { version = "0.29.1", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+hidapi = "2.6.3"
+thiserror = "1"
+log = "0.4"
+env_logger = "0.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6.3", features = ["linux-static-hidraw"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "z"
+strip = true
+panic = "abort"
+
+[[bin]]
+name = "dualshock-tools"
+path = "src/main.rs"

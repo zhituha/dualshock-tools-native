@@ -1,0 +1,7 @@
+/target
+/dist/*.pdb
+**/*.rs.bk
+.idea
+.vscode
+*.exe
+!dist/*.exe
