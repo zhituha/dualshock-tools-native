@@ -7,8 +7,15 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+
+- History **Export report** writes a printable A4 PDF with controller identity, session timeline, calibration before/after measurements, RAM-only versus permanent-save status, hash-chain verification, generation date, and app version. Report text is English/Latin and uses a built-in PDF font.
+- After an export, **Show in folder** opens the file manager with the report selected. The same action is offered in the export confirmation dialog. Paths with spaces and Cyrillic characters, such as `C:\Users\Еугене`, are handled with Unicode Windows APIs.
+
 ### Changed
 
+- The default History report is PDF. HTML export remains available as a secondary option.
+- Added [BUILD.md](BUILD.md) with Windows, Linux, and macOS build-from-source notes. Official releases remain Windows-only.
 - The Windows UI uses embedded Inter by default. Settings can switch the UI font to System (Segoe UI), which prefers Segoe UI Variable Text, then Segoe UI, then embedded Inter. A saved font choice is kept. A compact footer control sets UI scale from 90% to 150%, with Ctrl+Plus, Ctrl+Minus, and Ctrl+0 shortcuts. Font and scale are saved in `Documents\DualShock Tools\settings.json`.
 - The Windows executable now declares Per-Monitor V2 DPI awareness in its application manifest.
 

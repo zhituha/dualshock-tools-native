@@ -37,7 +37,7 @@ Center-calibration wizard:
 
 ![Center calibration wizard](docs/screenshots/calibration-wizard.png)
 
-Local service history and report export:
+Local service history, PDF report export, and Show in folder:
 
 ![History tab](docs/screenshots/history.png)
 
@@ -57,7 +57,7 @@ These screens do not write calibration or NVS data:
 | Controller info | Firmware, board, serial or Bluetooth address, clone heuristics |
 | NVS status query | Sends a query command; does not unlock or write flash |
 | DualSense usage telemetry | When firmware is new enough |
-| Local service log and History | Connects and calibrations stay in `Documents\DualShock Tools\` |
+| Local service log and History | Connects and calibrations stay in `Documents\DualShock Tools\`. **Export report** writes a PDF; **Show in folder** selects it in Explorer |
 
 ### Writes to the controller
 
@@ -110,7 +110,7 @@ Only official controllers are supported. Clone detection follows the original he
 1. Plug the controller in over USB. Run the exe. Press **Refresh**, then **Connect**.
 2. Confirm the device name, USB link, battery, controller drawing, touchpad, and **Live input**.
 3. Open **Controller info** and check firmware date, serial or Bluetooth address, board model, and NVS status.
-4. Open **History** after a connect. The service log records identity, and a later calibration adds before/after stick measurements. **Export report** writes a readable HTML file.
+4. Open **History** after a connect. The service log records identity, and a later calibration adds before/after stick measurements. **Export report** writes a printable A4 PDF. **Show in folder** opens that file in Explorer. **Export HTML** is still available as a secondary copy.
 5. The service log is `Documents\DualShock Tools\service-log.jsonl`. Each line includes a SHA-256 hash of the previous line. If that chain is broken, the app shows a warning and does not append further records.
 6. Only after the read-only checks, try center or range calibration. Click the **Stick center** or **Stick range** card. The arrow under those cards points to **Save changes permanently**.
 7. Permanent save, NVS unlock, finetune write, and reboot all require an explicit confirmation dialog.
@@ -135,35 +135,17 @@ The first delivered GNU/MinGW build could crash on startup with `0xC0000005` bec
 
 ## Build
 
-### Windows x64 release (MSVC)
+Official releases are Windows-only. See [BUILD.md](BUILD.md) for build-from-source instructions on Windows (MSVC), Linux, and macOS. Linux and macOS builds are community/untested.
 
 On Windows, install Rust and Visual Studio Build Tools, then:
 
 ```bat
+rustup target add x86_64-pc-windows-msvc
 cargo build --release --locked --target x86_64-pc-windows-msvc
 target\x86_64-pc-windows-msvc\release\dualshock-tools.exe --smoke-test
 ```
 
-From Linux, the delivered artifact is produced with cargo-xwin:
-
-```bash
-cargo install cargo-xwin
-./scripts/build-windows.sh
-```
-
-The script writes `dist/dualshock-tools.exe`.
-
-Do not ship a `x86_64-pc-windows-gnu` build made with Rust 1.101 and MinGW binutils older than 2.44.
-
-### Tests
-
-```bash
-cargo test --locked
-```
-
-Unit tests check report encoding/decoding against byte sequences from the original JS. They do not need a controller.
-
-Push and pull-request CI builds the MSVC exe on `windows-latest`, runs the tests and `--smoke-test`, and uploads the exe as a workflow artifact.
+Push and pull-request CI builds the MSVC exe on `windows-latest`, runs the tests and `--smoke-test`, and uploads the exe as a workflow artifact. There are no Linux or macOS CI jobs.
 
 ## Cut a release
 
