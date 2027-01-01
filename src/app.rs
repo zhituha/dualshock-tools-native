@@ -1298,8 +1298,8 @@ impl DualSenseApp {
             .show(ctx, |ui| {
                 ui.label("UI font");
                 for choice in [
-                    crate::ui_settings::UiFontChoice::System,
                     crate::ui_settings::UiFontChoice::Inter,
+                    crate::ui_settings::UiFontChoice::System,
                 ] {
                     if ui
                         .radio_value(&mut self.settings.font, choice, choice.label())

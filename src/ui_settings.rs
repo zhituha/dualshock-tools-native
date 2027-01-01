@@ -12,8 +12,8 @@ pub const UI_SCALE_STEP: f32 = 0.05;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UiFontChoice {
-    #[default]
     System,
+    #[default]
     Inter,
 }
 
@@ -37,7 +37,7 @@ pub struct UiSettings {
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
-            font: UiFontChoice::System,
+            font: UiFontChoice::Inter,
             ui_scale: DEFAULT_UI_SCALE,
         }
     }
@@ -143,6 +143,34 @@ mod tests {
         save_to(&path, &too_big).unwrap();
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded.ui_scale, MAX_UI_SCALE);
+        assert_eq!(loaded.font, UiFontChoice::System);
+    }
+
+    #[test]
+    fn missing_settings_default_to_inter_and_saved_system_font_is_kept() {
+        let dir = std::env::temp_dir().join(format!("dst-settings-default-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing.json");
+        let loaded = load_from(&missing).unwrap();
+        assert_eq!(loaded.font, UiFontChoice::Inter);
+        assert_eq!(UiSettings::default().font, UiFontChoice::Inter);
+
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{ "ui_scale": 1.1 }"#).unwrap();
+        let loaded = load_from(&path).unwrap();
+        assert_eq!(loaded.font, UiFontChoice::Inter);
+
+        save_to(
+            &path,
+            &UiSettings {
+                font: UiFontChoice::System,
+                ui_scale: 1.0,
+            },
+        )
+        .unwrap();
+        let loaded = load_from(&path).unwrap();
+        assert_eq!(loaded.font, UiFontChoice::System);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! UI font loading: Segoe UI on Windows, with embedded OFL fallbacks.
+//! UI font loading: embedded Inter by default, with Segoe UI as a Settings choice.
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId, TextStyle};
 use std::path::PathBuf;
