@@ -9,8 +9,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
-- History **Export report** writes a printable A4 PDF with controller identity, session timeline, calibration before/after measurements, RAM-only versus permanent-save status, hash-chain verification, generation date, and app version. The PDF embeds Noto Sans so Latin and Cyrillic text stay readable.
-- After an export, **Show in folder** opens the file manager with the report selected. The same action is offered in the export confirmation dialog. Paths with spaces and Cyrillic characters are handled with Unicode Windows APIs.
+- History **Export report** writes a printable A4 PDF with controller identity, session timeline, calibration before/after measurements, RAM-only versus permanent-save status, hash-chain verification, generation date, and app version. Report text is English/Latin and uses a built-in PDF font.
+- After an export, **Show in folder** opens the file manager with the report selected. The same action is offered in the export confirmation dialog. Paths with spaces and Cyrillic characters, such as `C:\Users\Еугене`, are handled with Unicode Windows APIs.
 
 ### Changed
 

@@ -111,12 +111,11 @@ mod tests {
 
     #[test]
     fn explorer_select_quotes_paths_with_spaces_and_cyrillic() {
-        let path = Path::new(r"C:\Users\Иван Петров\Documents\DualShock Tools\reports\отчёт.pdf");
+        let path = Path::new(r"C:\Users\Еугене\Documents\DualShock Tools\reports\11-22-33-44-55-66.pdf");
         let params = explorer_select_params(path);
         assert!(params.starts_with("/select,\""));
         assert!(params.ends_with('"'));
-        assert!(params.contains("Иван Петров"));
-        assert!(params.contains("отчёт.pdf"));
+        assert!(params.contains(r"C:\Users\Еугене\Documents\DualShock Tools\reports\11-22-33-44-55-66.pdf"));
         assert!(params.contains(' '));
     }
 }

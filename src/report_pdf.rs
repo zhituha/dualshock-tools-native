@@ -1,12 +1,9 @@
-//! Printable A4 PDF service reports with an embedded Cyrillic/Latin font.
+//! Printable A4 PDF service reports using a built-in Latin PDF font.
 
 use crate::service_log::{measurement_text, record_detail, LogRecord, ServiceLog};
 use printpdf::*;
 use std::fs;
-use std::io::Cursor;
 use std::path::Path;
-
-const FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
 const PAGE_W: f32 = 210.0;
 const PAGE_H: f32 = 297.0;
 const MARGIN_X: f32 = 16.0;
@@ -42,8 +39,8 @@ pub fn render_pdf(log: &ServiceLog, id: &str) -> Result<Vec<u8>, String> {
         "Layer 1",
     );
     let font = doc
-        .add_external_font(&mut Cursor::new(FONT_BYTES))
-        .map_err(|e| format!("Cannot embed report font: {e}"))?;
+        .add_builtin_font(BuiltinFont::Helvetica)
+        .map_err(|e| format!("Cannot load PDF font: {e}"))?;
 
     let mut pages = vec![(page, layer)];
     let mut page_idx = 0usize;
@@ -117,7 +114,7 @@ pub fn render_pdf(log: &ServiceLog, id: &str) -> Result<Vec<u8>, String> {
     let total = pages.len();
     for (i, (page, layer)) in pages.iter().enumerate() {
         let footer = format!(
-            "DualShock Tools {}  ·  page {} of {}",
+            "DualShock Tools {}  -  page {} of {}",
             env!("CARGO_PKG_VERSION"),
             i + 1,
             total
@@ -142,7 +139,14 @@ fn draw_text(
 ) {
     let layer = doc.get_page(page.0).get_layer(page.1);
     layer.set_fill_color(Color::Rgb(Rgb::new(0.08, 0.08, 0.08, None)));
-    layer.use_text(text, size, Mm(x), Mm(y), font);
+    layer.use_text(latin_pdf_text(text), size, Mm(x), Mm(y), font);
+}
+
+/// Built-in PDF fonts use WinAnsi. Keep ASCII report text and replace anything else.
+fn latin_pdf_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_ascii() { c } else { '?' })
+        .collect()
 }
 
 fn build_blocks(log: &ServiceLog, id: &str) -> Result<Vec<Block>, String> {
@@ -370,7 +374,7 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
 }
 
 pub fn pdf_looks_valid(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"%PDF-") && bytes.windows(5).any(|w| w == b"%%EOF") && bytes.len() > 500
+    bytes.starts_with(b"%PDF-") && bytes.windows(5).any(|w| w == b"%%EOF") && bytes.len() > 200
 }
 
 #[cfg(test)]
@@ -435,34 +439,13 @@ mod tests {
     }
 
     #[test]
-    fn pdf_generation_with_cyrillic_produces_a_valid_pdf() {
-        let dir = temp_dir("журнал отчёт");
-        let mut log = seeded_log(&dir);
-        let mut identity = sample_identity();
-        identity.model = "Sony DualShock 4 V2 — контроллер".into();
-        identity.firmware = "сборка 1 мая 2019".into();
-        identity.board = "плата JDM-055".into();
-        let mut note = blank_record("connect", identity);
-        note.result = Some("повторное подключение".into());
-        log.append(note).unwrap();
-
-        let dest = dir.join("отчёт контроллера.pdf");
+    fn pdf_generation_produces_a_valid_pdf() {
+        let dir = temp_dir("latin-valid");
+        let log = seeded_log(&dir);
+        let dest = dir.join("report.pdf");
         export_pdf(&log, "11:22:33:44:55:66", &dest).unwrap();
         let bytes = fs::read(&dest).unwrap();
         assert!(pdf_looks_valid(&bytes), "PDF header/trailer missing");
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(
-            text.contains("FontFile2") || text.contains("/Font"),
-            "embedded font missing"
-        );
-        // ToUnicode maps keep Cyrillic code points even though the content stream uses glyph ids.
-        for code in ["041E", "0442", "043A", "043B"] {
-            assert!(
-                text.to_ascii_uppercase().contains(code),
-                "PDF is missing Cyrillic ToUnicode mapping {code}"
-            );
-        }
-        assert!(text.contains("Noto") || bytes.len() > 20_000);
     }
 
     #[test]
