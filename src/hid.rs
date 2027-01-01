@@ -1,10 +1,13 @@
 //! Native HID transport via hidapi. No WebHID, no browser.
 
-use crate::protocol::{is_supported, Model, SONY_VID};
+use crate::protocol::{is_supported, Model, PID_DS4_V2, SONY_VID};
 use hidapi::{HidApi, HidDevice};
 use std::ffi::CString;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+
+/// DualShock 4 v2 USB exposes the gamepad HID collection on interface 3 (MI_03).
+pub const DS4_V2_USB_INTERFACE: i32 = 3;
 
 #[derive(Debug, Error)]
 pub enum HidError {
@@ -65,18 +68,61 @@ pub fn enumerate() -> Result<Vec<DetectedDevice>, HidError> {
         });
     }
     out.sort_by(|a, b| {
-        let rank = |d: &DetectedDevice| {
-            if d.usage_page == 0x01 && (d.usage == 0x04 || d.usage == 0x05) {
-                0
-            } else {
-                1
-            }
-        };
-        rank(a).cmp(&rank(b)).then(a.path.cmp(&b.path))
+        collection_rank(a)
+            .cmp(&collection_rank(b))
+            .then(a.path.cmp(&b.path))
     });
     out.dedup_by(|a, b| a.path == b.path);
     let _ = SONY_VID;
     Ok(out)
+}
+
+/// Lower is better. DS4 v2 USB MI_03 / gamepad collections sort first.
+pub fn collection_rank(dev: &DetectedDevice) -> u8 {
+    collection_rank_parts(dev.pid, dev.interface, dev.usage_page, dev.usage, &dev.path)
+}
+
+pub fn collection_rank_parts(
+    pid: u16,
+    interface: i32,
+    usage_page: u16,
+    usage: u16,
+    path: &str,
+) -> u8 {
+    let gamepad = usage_page == 0x01 && (usage == 0x04 || usage == 0x05);
+    let ds4_v2 = pid == PID_DS4_V2;
+    let mi03 = interface == DS4_V2_USB_INTERFACE || path_is_ds4_v2_usb(path);
+    match (ds4_v2 && mi03 && gamepad, ds4_v2 && mi03, gamepad, ds4_v2) {
+        (true, _, _, _) => 0,
+        (_, true, _, _) => 1,
+        (_, _, true, true) => 2,
+        (_, _, true, _) => 3,
+        (_, _, _, true) => 4,
+        _ => 5,
+    }
+}
+
+pub fn path_is_ds4_v2_usb(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.contains("vid_054c") && p.contains("pid_09cc") && p.contains("mi_03")
+}
+
+/// Open the selected collection, then fall back to sibling collections of the same VID/PID.
+pub fn open_detected(dev: &DetectedDevice) -> Result<NativeDevice, HidError> {
+    match NativeDevice::open(&dev.path, dev.model, dev.pid) {
+        Ok(opened) => Ok(opened),
+        Err(first) => {
+            let siblings = enumerate().unwrap_or_default();
+            for other in siblings {
+                if other.vid == dev.vid && other.pid == dev.pid && other.path != dev.path {
+                    if let Ok(opened) = NativeDevice::open(&other.path, other.model, other.pid) {
+                        return Ok(opened);
+                    }
+                }
+            }
+            Err(first)
+        }
+    }
 }
 
 impl NativeDevice {

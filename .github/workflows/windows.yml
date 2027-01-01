@@ -1,0 +1,25 @@
+name: windows
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  msvc-smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Unit tests
+        run: cargo test --locked
+      - name: Build MSVC release
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Smoke test
+        run: .\target\x86_64-pc-windows-msvc\release\dualshock-tools.exe --smoke-test
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: dualshock-tools-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/dualshock-tools.exe

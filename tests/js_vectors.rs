@@ -1,11 +1,12 @@
 //! Byte sequences taken from dualshock-tools.github.io controller JS.
 
 use dualshock_tools::device::Session;
+use dualshock_tools::hid::{collection_rank_parts, path_is_ds4_v2_usb};
 use dualshock_tools::mock::MockDevice;
 use dualshock_tools::protocol::calib::*;
 use dualshock_tools::protocol::feature::{alloc_feature, format_mac};
 use dualshock_tools::protocol::info::{ds4_board_model, ds5_board_model, ds5_color, parse_ds5_info_20};
-use dualshock_tools::protocol::input::{parse_ds4_battery, parse_ds5_battery, parse_input};
+use dualshock_tools::protocol::input::{parse_ds4_battery, parse_ds5_battery, parse_input, Link};
 use dualshock_tools::protocol::nvs::*;
 use dualshock_tools::protocol::{Model, PID_DS4_V2, PID_DS5, PID_DS5_EDGE};
 
@@ -258,6 +259,40 @@ fn mock_ds5_info_reads_serial_and_finetune() {
     assert_eq!(info.info.serial.as_deref(), Some("A12305XXXXXXXXXXX"));
     assert!(!info.info.is_clone);
     assert!(info.finetune.is_some());
+}
+
+#[test]
+fn ds4_v2_usb_hidapi_report_parses_sticks_and_buttons() {
+    // DualShock 4 v2 USB (PID 0x09CC): hidapi returns 64 bytes, report ID 0x01 first.
+    let mut raw = vec![0u8; 64];
+    raw[0] = 0x01;
+    raw[1] = 128; // left X
+    raw[2] = 128; // left Y
+    raw[3] = 128; // right X
+    raw[4] = 128; // right Y
+    raw[5] = 0x20; // payload byte 4: hat 0 (up) + cross
+    raw[8] = 10; // L2 (payload byte 7)
+    raw[9] = 20; // R2 (payload byte 8)
+    raw[30] = 0x1B; // battery: cable + charging nibble
+    let state = parse_input(Model::Ds4, &raw).unwrap();
+    assert_eq!(state.link, Link::Usb);
+    assert!(state.buttons.iter().any(|(n, p)| n == "up" && *p));
+    assert!(state.buttons.iter().any(|(n, p)| n == "cross" && *p));
+    assert_eq!(state.l2, 10);
+    assert_eq!(state.r2, 20);
+}
+
+#[test]
+fn ds4_v2_usb_mi03_collection_ranks_first() {
+    let mi03 = r"\\?\hid#vid_054c&pid_09cc&mi_03#7&abc&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    let other = r"\\?\hid#vid_054c&pid_09cc&mi_00#7&abc&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    assert!(path_is_ds4_v2_usb(mi03));
+    assert!(!path_is_ds4_v2_usb(other));
+    let best = collection_rank_parts(PID_DS4_V2, 3, 0x01, 0x05, mi03);
+    let worse = collection_rank_parts(PID_DS4_V2, 0, 0x01, 0x05, other);
+    let other_dev = collection_rank_parts(PID_DS5, 0, 0x01, 0x05, "ds5");
+    assert!(best < worse);
+    assert!(best < other_dev);
 }
 
 #[test]

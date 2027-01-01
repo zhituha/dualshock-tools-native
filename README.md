@@ -36,6 +36,26 @@ If Windows blocks HID access, close Steam / DSX / other tools that hold the cont
 
 The executable does not use ANSI file APIs. A Windows user profile path with Cyrillic characters is supported.
 
+The app does not contact any server. Original DualShock Tools analytics (`the.al`) were not ported.
+
+## Previous GNU build crash
+
+The first delivered `dualshock-tools.exe` (6,178,816 bytes, PE timestamp `0x6b37e0a3`) was a Rust 1.101 `x86_64-pc-windows-gnu` build linked with MinGW binutils 2.41. On Windows 11 it exited immediately with `0xC0000005` at fault offset `0x18203`. That offset is inside the Rust `main` entry, where LTO inlined thread-local startup. The crashing instruction is a TLS field load, and the PE relocation table applied a HIGHLOW fixup to that instruction's displacement. Under ASLR the displacement was rewritten and the process died before a window appeared. The Cyrillic Downloads path, hidapi, and the GPU renderer are not involved: the fault happens before those stages.
+
+The replacement artifact is an MSVC x64 build. Its relocation table contains DIR64 entries only.
+
+### If the window does not open
+
+Run from a terminal:
+
+```bat
+dualshock-tools.exe --debug
+```
+
+`--debug` opens a console with startup logs. A log file is also written next to the exe, or to `%LOCALAPPDATA%\DualShockTools\dualshock-tools.log` if that folder is not writable. Crashes show a message box and the same log.
+
+`--smoke-test` initializes the renderer and hidapi, enumerates controllers, then exits.
+
 ## Feature status
 
 ### Implemented
@@ -66,29 +86,25 @@ The executable does not use ANSI file APIs. A Windows user profile path with Cyr
 
 ## Build
 
-### Windows x64 release (from Linux, as used for the delivered artifact)
+### Windows x64 release (MSVC, preferred)
+
+On Windows, install Rust and Visual Studio Build Tools, then:
+
+```bat
+cargo build --release --target x86_64-pc-windows-msvc
+target\x86_64-pc-windows-msvc\release\dualshock-tools.exe --smoke-test
+```
+
+From Linux, the delivered artifact is produced with cargo-xwin:
 
 ```bash
-sudo apt-get install gcc-mingw-w64-x86-64
-rustup target add x86_64-pc-windows-gnu
+cargo install cargo-xwin
 ./scripts/build-windows.sh
 ```
 
 The script writes `dist/dualshock-tools.exe`.
 
-Manual equivalent:
-
-```bash
-cargo build --release --target x86_64-pc-windows-gnu
-```
-
-### Native Windows
-
-Install Rust and Visual Studio Build Tools, then:
-
-```bat
-cargo build --release
-```
+Do not ship a `x86_64-pc-windows-gnu` build made with Rust 1.101 and MinGW binutils older than 2.44. That combination can emit a HIGHLOW relocation onto a thread-local displacement; Windows ASLR then corrupts the instruction and the process dies with `0xC0000005` before a window appears.
 
 ### Tests (any host)
 
@@ -108,4 +124,4 @@ Unit tests check report encoding/decoding against byte sequences from the origin
 
 ## Artifact
 
-Release build output: `dist/dualshock-tools.exe` (Windows x64).
+Release build output: `dist/dualshock-tools.exe` (Windows x64, MSVC).

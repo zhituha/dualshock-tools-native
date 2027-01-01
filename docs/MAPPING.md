@@ -40,5 +40,5 @@ WebHID `sendFeatureReport(id, data)` sends `data` without the report ID. hidapi 
 - Quick tests (haptics, speaker, mic, lights) and output-report LED/rumble
 - Full finetune UI (circularity editor); RAM read/write of the 12 values is present
 - Calibration history restore from `localStorage`
-- Multi-language UI, analytics (`the.al` telemetry)
+- Multi-language UI. Original analytics (`the.al` / `ds4_a` / `ds4_l`) are omitted; this app makes no network requests.
 - WebHID / browser connection flow

@@ -1,5 +1,7 @@
 /target
 /dist/*.pdb
+/dist/*.log
+dualshock-tools.log
 **/*.rs.bk
 .idea
 .vscode

@@ -1,5 +1,6 @@
 use dualshock_tools::device::{Session, SessionInfo};
-use dualshock_tools::hid::{enumerate, DetectedDevice, NativeDevice};
+use dualshock_tools::diag;
+use dualshock_tools::hid::{enumerate, open_detected, DetectedDevice, NativeDevice};
 use dualshock_tools::protocol::input::{parse_input, InputState, Link};
 use dualshock_tools::protocol::nvs::NvStatus;
 use dualshock_tools::protocol::Model;
@@ -94,6 +95,28 @@ fn worker_loop(rx: Receiver<Cmd>, evt: Sender<Evt>) {
     }
 }
 
+fn detect_usb_link(native: &NativeDevice) -> bool {
+    for _ in 0..20 {
+        match native.read_input(25) {
+            Ok(Some(raw)) => {
+                diag::info(&format!(
+                    "first input report len={} id=0x{:02X}",
+                    raw.len(),
+                    raw.first().copied().unwrap_or(0)
+                ));
+                return raw.len() == 63 || raw.len() == 64;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                diag::error(&format!("input read while detecting link: {e}"));
+                break;
+            }
+        }
+    }
+    // No report yet: USB is the required path for the first hardware test.
+    true
+}
+
 fn handle_cmd(cmd: Cmd, session: &mut Option<Session<NativeDevice>>, evt: &Sender<Evt>) {
     let result = match cmd {
         Cmd::Refresh => {
@@ -108,14 +131,16 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session<NativeDevice>>, evt: &Sende
             return;
         }
         Cmd::Connect(dev) => {
-            match NativeDevice::open(&dev.path, dev.model, dev.pid) {
+            diag::info(&format!(
+                "connect {:04X}:{:04X} iface={} path={}",
+                dev.vid, dev.pid, dev.interface, dev.path
+            ));
+            match open_detected(&dev) {
                 Ok(native) => {
                     // First input report tells USB vs Bluetooth, matching the original
                     // `reportLen != 63` check (WebHID USB payload is 63 bytes).
-                    let mut usb = true;
-                    if let Ok(Some(raw)) = native.read_input(250) {
-                        usb = raw.len() == 64 || raw.len() == 63;
-                    }
+                    // DS4 v2 USB hidapi reports are 64 bytes including report ID 0x01.
+                    let usb = detect_usb_link(&native);
                     let mut sess = Session::new(native, dev.model, dev.pid, usb);
                     if !usb {
                         let _ = sess.enable_full_bt_reports();

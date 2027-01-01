@@ -1,4 +1,10 @@
+# GNU target is kept only as a fallback. rust-lld avoids the MinGW ld < 2.44
+# HIGHLOW-on-TLS-displacement bug that crashes Rust 1.101 GNU binaries under ASLR.
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"
 ar = "x86_64-w64-mingw32-ar"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=-fuse-ld=lld"]
+
+[target.x86_64-pc-windows-msvc]
+# Native Windows / CI use the MSVC linker. Cross builds from Linux use cargo-xwin.
 rustflags = ["-C", "target-feature=+crt-static"]
