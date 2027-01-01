@@ -186,7 +186,7 @@ struct SmokeApp {
 
 impl SmokeApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        app::apply_ui_style(&cc.egui_ctx);
         Self { frames: 0 }
     }
 }

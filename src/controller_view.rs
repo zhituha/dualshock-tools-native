@@ -48,7 +48,12 @@ impl ControllerView {
             }
         }
         if let Some(err) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, err);
+            let err_color = if ui.visuals().dark_mode {
+                egui::Color32::from_rgb(255, 140, 140)
+            } else {
+                egui::Color32::from_rgb(150, 0, 0)
+            };
+            ui.colored_label(err_color, err);
         }
         if let Some(tex) = &self.texture {
             let avail = ui.available_width().min(640.0).max(220.0);

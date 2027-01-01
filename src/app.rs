@@ -498,7 +498,7 @@ pub struct DualSenseApp {
 
 impl DualSenseApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        apply_ui_style(&cc.egui_ctx);
         let (evt_tx, evt_rx) = mpsc::channel();
         let live = Arc::new(LiveInput::new());
         let worker = Worker::spawn(evt_tx, live.clone(), cc.egui_ctx.clone());
@@ -573,6 +573,11 @@ impl DualSenseApp {
             "live" => {
                 self.tab = Tab::Live;
                 self.status = "Preview: live input.".into();
+            }
+            "calib" => {
+                self.tab = Tab::Calibrate;
+                self.unsaved = true;
+                self.status = "Preview: calibration tab.".into();
             }
             _ => {
                 let mut wiz = CalibWizard::center();
@@ -785,7 +790,7 @@ impl eframe::App for DualSenseApp {
             });
             if locked {
                 ui.colored_label(
-                    Color32::YELLOW,
+                    warn_color(ui),
                     "Calibration is running. Other controls are disabled until it finishes or you cancel.",
                 );
             }
@@ -802,7 +807,7 @@ impl eframe::App for DualSenseApp {
                         if self.input.battery.is_charging { " charging" } else { "" }
                     ));
                     if self.unsaved {
-                        ui.colored_label(Color32::YELLOW, "Unsaved calibration in RAM");
+                        ui.colored_label(warn_color(ui), "Unsaved calibration in RAM");
                     }
                 });
             }
@@ -810,7 +815,7 @@ impl eframe::App for DualSenseApp {
 
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             if let Some(err) = &self.error {
-                ui.colored_label(Color32::LIGHT_RED, err);
+                ui.colored_label(error_color(ui), err);
             }
             ui.label(&self.status);
             ui.label(
@@ -832,6 +837,7 @@ impl eframe::App for DualSenseApp {
             ui.separator();
             egui::ScrollArea::both()
                 .id_salt("main-scroll")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     match self.tab {
@@ -955,10 +961,10 @@ impl DualSenseApp {
             return;
         };
         if info.info.is_clone {
-            ui.colored_label(Color32::LIGHT_RED, "This device looks like a clone. Calibration is disabled.");
+            ui.colored_label(error_color(ui), "This device looks like a clone. Calibration is disabled.");
         }
         if info.info.outdated_firmware {
-            ui.colored_label(Color32::YELLOW, "Firmware looks outdated (2020/2021). Update before calibrating.");
+            ui.colored_label(warn_color(ui), "Firmware looks outdated (2020/2021). Update before calibrating.");
         }
             egui::Grid::new("info").striped(true).show(ui, |ui| {
                 for item in &info.info.items {
@@ -967,7 +973,7 @@ impl DualSenseApp {
                     }
                     ui.label(&item.key);
                     if item.danger {
-                        ui.colored_label(Color32::LIGHT_RED, &item.value);
+                        ui.colored_label(error_color(ui), &item.value);
                     } else {
                         ui.label(&item.value);
                     }
@@ -985,28 +991,35 @@ impl DualSenseApp {
         ui.label("Calibration writes to RAM first. Unplug the controller to undo. Permanent save writes flash.");
         ui.label("Keep the battery connected and the cable seated. A disconnect during permanent save can brick the controller.");
         if !self.usb && self.connected {
-            ui.colored_label(Color32::YELLOW, "Bluetooth is live-view only. Plug in USB to calibrate.");
+            ui.colored_label(warn_color(ui), "Bluetooth is live-view only. Plug in USB to calibrate.");
         }
         let allowed = self.writes_allowed() && !self.calibrating();
         ui.add_enabled_ui(allowed, |ui| {
-            ui.group(|ui| {
-                ui.heading("Stick center");
-                ui.label("Opens the center-calibration wizard: four stick-release steps, then store in RAM.");
-                if ui.button("Open center calibration wizard").clicked() {
-                    self.wizard = Some(CalibWizard::center());
-                    self.arm_cross_gate();
-                    self.tab = Tab::Calibrate;
-                }
-            });
-            ui.group(|ui| {
-                ui.heading("Stick range");
-                ui.label("Opens the range-calibration wizard. Rotate each stick around the rim while the controller samples.");
-                if ui.button("Open range calibration wizard").clicked() {
-                    self.wizard = Some(CalibWizard::range());
-                    self.arm_cross_gate();
-                    self.tab = Tab::Calibrate;
-                }
-            });
+            if calib_card(
+                ui,
+                "center-card",
+                "Stick center",
+                "Opens the center-calibration wizard: four stick-release steps, then store in RAM.",
+                "Open center calibration wizard",
+                allowed,
+            ) {
+                self.wizard = Some(CalibWizard::center());
+                self.arm_cross_gate();
+                self.tab = Tab::Calibrate;
+            }
+            if calib_card(
+                ui,
+                "range-card",
+                "Stick range",
+                "Opens the range-calibration wizard. Rotate each stick around the rim while the controller samples.",
+                "Open range calibration wizard",
+                allowed,
+            ) {
+                self.wizard = Some(CalibWizard::range());
+                self.arm_cross_gate();
+                self.tab = Tab::Calibrate;
+            }
+            draw_flow_arrow(ui);
             ui.group(|ui| {
                 ui.heading("Save permanently");
                 ui.label("This unlocks NVS and locks it again, matching the original Save changes action.");
@@ -1264,11 +1277,12 @@ impl DualSenseApp {
                     .max(96.0);
                 egui::ScrollArea::vertical()
                     .id_salt("wizard-scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .max_height(body_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                 let wiz = self.wizard.as_ref().unwrap();
-                ui.colored_label(Color32::LIGHT_BLUE, RichText::new(wiz.title()).heading());
+                ui.colored_label(accent_color(ui), RichText::new(wiz.title()).heading());
                 ui.label("These changes are temporary (RAM). They are not saved permanently until you use Save changes permanently. Unplug to revert RAM changes.");
                 ui.separator();
 
@@ -1302,7 +1316,7 @@ impl DualSenseApp {
                 let guide = stick_guide(wiz);
                 if !matches!(guide, StickGuide::None) {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(guide.banner()).strong().color(Color32::YELLOW));
+                    ui.label(RichText::new(guide.banner()).strong().color(warn_color(ui)));
                     ui.horizontal_wrapped(|ui| {
                         draw_calib_stick(
                             ui,
@@ -1353,17 +1367,17 @@ impl DualSenseApp {
                                 ui.label("When the sticks are back in the center, press Continue.");
                             }
                             WizardPhase::Success => {
-                                ui.colored_label(Color32::LIGHT_GREEN, "Calibration completed successfully!");
+                                ui.colored_label(ok_color(ui), "Calibration completed successfully!");
                                 ui.label("Have a nice day :)");
                                 ui.label("Result: success. Stored in RAM only, not flash.");
                             }
                             WizardPhase::Failure => {
-                                ui.colored_label(Color32::LIGHT_RED, "Calibration failed.");
+                                ui.colored_label(error_color(ui), "Calibration failed.");
                                 ui.label(&wiz.message);
                                 ui.label("Result: failure. Unplug the controller if a partial RAM calibration may have started.");
                             }
                             WizardPhase::Cancelled => {
-                                ui.colored_label(Color32::YELLOW, "Calibration cancelled.");
+                                ui.colored_label(warn_color(ui), "Calibration cancelled.");
                                 ui.label("If calibration had already started, unplug the controller to revert RAM changes.");
                             }
                             WizardPhase::Sampling => {}
@@ -1381,7 +1395,7 @@ impl DualSenseApp {
                                 ui.spinner();
                             }
                             WizardPhase::Sampling => {
-                                ui.colored_label(Color32::YELLOW, RichText::new("The controller is now sampling data!").strong());
+                                ui.colored_label(warn_color(ui), RichText::new("The controller is now sampling data!").strong());
                                 ui.label("Rotate the sticks slowly at least 2 times in one direction and 2 times in the other direction to cover the whole range.");
                                 ui.label(format!(
                                     "Progress: {:.0}% (L:{}/4, R:{}/4)",
@@ -1398,15 +1412,15 @@ impl DualSenseApp {
                                 }
                             }
                             WizardPhase::Success => {
-                                ui.colored_label(Color32::LIGHT_GREEN, "Range calibration completed successfully!");
+                                ui.colored_label(ok_color(ui), "Range calibration completed successfully!");
                                 ui.label("Result: success. Stored in RAM only, not flash.");
                             }
                             WizardPhase::Failure => {
-                                ui.colored_label(Color32::LIGHT_RED, "Range calibration failed.");
+                                ui.colored_label(error_color(ui), "Range calibration failed.");
                                 ui.label(&wiz.message);
                             }
                             WizardPhase::Cancelled => {
-                                ui.colored_label(Color32::YELLOW, "Range calibration cancelled.");
+                                ui.colored_label(warn_color(ui), "Range calibration cancelled.");
                                 ui.label("Unplug the controller to revert RAM changes if sampling had started.");
                             }
                             WizardPhase::Step => {}
@@ -1651,7 +1665,7 @@ fn draw_calib_stick(
 ) {
     ui.vertical(|ui| {
         let title = if involved && !matches!(guide, StickGuide::None) {
-            RichText::new(label).strong().color(Color32::YELLOW)
+            RichText::new(label).strong().color(warn_color(ui))
         } else {
             RichText::new(label)
         };
@@ -1661,8 +1675,9 @@ fn draw_calib_stick(
         let painter = ui.painter_at(rect);
         let c = rect.center();
         let r = 54.0;
+        let mark = mark_color(ui);
         if involved && !matches!(guide, StickGuide::None) {
-            painter.circle_stroke(c, r + 6.0, Stroke::new(3.0_f32, Color32::YELLOW));
+            painter.circle_stroke(c, r + 6.0, Stroke::new(3.0_f32, mark));
         }
         painter.circle_stroke(c, r, Stroke::new(1.5_f32, Color32::GRAY));
         painter.line_segment(
@@ -1674,31 +1689,31 @@ fn draw_calib_stick(
             Stroke::new(1.0_f32, Color32::DARK_GRAY),
         );
 
+        let center_mark = ok_color(ui);
+        let target_mark = mark_color(ui);
+        let arrow_mark = if ui.visuals().dark_mode {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
         match guide {
             StickGuide::CenterRelease => {
-                painter.circle_stroke(c, 16.0, Stroke::new(2.5_f32, Color32::LIGHT_GREEN));
-                painter.circle_filled(c, 5.0, Color32::LIGHT_GREEN);
+                painter.circle_stroke(c, 16.0, Stroke::new(2.5_f32, center_mark));
+                painter.circle_filled(c, 5.0, center_mark);
             }
             StickGuide::Corner { x: tx, y: ty, .. } => {
-                painter.circle_stroke(c, 14.0, Stroke::new(2.0_f32, Color32::LIGHT_GREEN));
-                painter.circle_filled(c, 4.0, Color32::from_rgb(80, 180, 90));
+                painter.circle_stroke(c, 14.0, Stroke::new(2.0_f32, center_mark));
+                painter.circle_filled(c, 4.0, center_mark);
                 let target = egui::pos2(c.x + tx * r, c.y + ty * r);
-                painter.line_segment(
-                    [c, target],
-                    Stroke::new(2.0_f32, Color32::from_rgb(255, 196, 0)),
-                );
-                painter.circle_filled(target, 11.0, Color32::from_rgb(255, 196, 0));
-                painter.circle_stroke(target, 15.0, Stroke::new(2.5_f32, Color32::WHITE));
+                painter.line_segment([c, target], Stroke::new(2.0_f32, target_mark));
+                painter.circle_filled(target, 11.0, target_mark);
+                painter.circle_stroke(target, 15.0, Stroke::new(2.5_f32, arrow_mark));
             }
             StickGuide::Range => {
                 for (i, filled) in bins.iter().enumerate() {
                     let a0 = (i as f32 / 36.0) * std::f32::consts::TAU;
                     let a1 = ((i + 1) as f32 / 36.0) * std::f32::consts::TAU;
-                    let color = if *filled {
-                        Color32::from_rgb(0, 220, 90)
-                    } else {
-                        Color32::from_rgb(255, 196, 0)
-                    };
+                    let color = if *filled { center_mark } else { target_mark };
                     let p0 = egui::pos2(c.x + a0.cos() * r, c.y + a0.sin() * r);
                     let p1 = egui::pos2(c.x + a1.cos() * r, c.y + a1.sin() * r);
                     painter.line_segment([p0, p1], Stroke::new(7.0_f32, color));
@@ -1716,16 +1731,21 @@ fn draw_calib_stick(
                     c.y + (ahead - 0.22).sin() * (r + 9.0),
                 );
                 let nose = egui::pos2(c.x + ahead.cos() * r, c.y + ahead.sin() * r);
-                painter.circle_filled(tip, 4.0, Color32::WHITE);
-                painter.line_segment([wing_a, nose], Stroke::new(2.5_f32, Color32::WHITE));
-                painter.line_segment([wing_b, nose], Stroke::new(2.5_f32, Color32::WHITE));
+                painter.circle_filled(tip, 4.0, arrow_mark);
+                painter.line_segment([wing_a, nose], Stroke::new(2.5_f32, arrow_mark));
+                painter.line_segment([wing_b, nose], Stroke::new(2.5_f32, arrow_mark));
             }
             StickGuide::None => {}
         }
 
         let px = c.x + x * r;
         let py = c.y + y * r;
-        painter.circle_filled(egui::pos2(px, py), 6.0, Color32::LIGHT_BLUE);
+        let stick_dot = if ui.visuals().dark_mode {
+            Color32::from_rgb(120, 190, 255)
+        } else {
+            Color32::from_rgb(0, 70, 160)
+        };
+        painter.circle_filled(egui::pos2(px, py), 6.0, stick_dot);
     });
 }
 
@@ -1749,6 +1769,184 @@ fn draw_touchpad(ui: &mut egui::Ui, input: &InputState) {
         let y = rect.top() + (pt.y as f32 / TOUCH_RAW_H as f32) * rect.height();
         painter.circle_filled(egui::pos2(x, y), 8.0, colors[i]);
     }
+}
+
+/// Apply scrollbars and contrast colors for both the light and dark themes.
+/// egui follows the system theme, so a light Windows theme must stay readable.
+pub fn apply_ui_style(ctx: &egui::Context) {
+    if let Ok(theme) = std::env::var("DUALSHOCK_TOOLS_THEME") {
+        match theme.as_str() {
+            "light" => ctx.set_theme(egui::ThemePreference::Light),
+            "dark" => ctx.set_theme(egui::ThemePreference::Dark),
+            _ => {}
+        }
+    }
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        ctx.style_mut_of(theme, |style| {
+            let mut scroll = egui::style::ScrollStyle::solid();
+            scroll.bar_width = 12.0;
+            scroll.handle_min_length = 28.0;
+            style.spacing.scroll = scroll;
+            if theme == egui::Theme::Light {
+                style.visuals.warn_fg_color = Color32::BLACK;
+                style.visuals.error_fg_color = Color32::from_rgb(150, 0, 0);
+                style.visuals.override_text_color = Some(Color32::BLACK);
+            } else {
+                style.visuals.warn_fg_color = Color32::from_rgb(255, 210, 80);
+                style.visuals.error_fg_color = Color32::from_rgb(255, 150, 150);
+            }
+        });
+    }
+}
+
+fn warn_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(255, 210, 80)
+    } else {
+        Color32::BLACK
+    }
+}
+
+fn error_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(255, 150, 150)
+    } else {
+        Color32::from_rgb(150, 0, 0)
+    }
+}
+
+fn ok_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(120, 220, 140)
+    } else {
+        Color32::from_rgb(0, 100, 0)
+    }
+}
+
+fn accent_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(140, 200, 255)
+    } else {
+        Color32::from_rgb(0, 60, 130)
+    }
+}
+
+fn mark_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(255, 196, 0)
+    } else {
+        Color32::from_rgb(140, 80, 0)
+    }
+}
+
+fn calib_card(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    body: &str,
+    action: &str,
+    enabled: bool,
+) -> bool {
+    let id = ui.make_persistent_id(id_salt);
+    let state = ui.data(|d| d.get_temp::<u8>(id).unwrap_or(0));
+    let dark = ui.visuals().dark_mode;
+    let (fill, stroke) = if !enabled {
+        let visuals = ui.visuals();
+        (
+            visuals.widgets.noninteractive.bg_fill,
+            visuals.widgets.noninteractive.bg_stroke,
+        )
+    } else if state == 2 {
+        if dark {
+            (
+                Color32::from_rgb(70, 90, 120),
+                Stroke::new(2.0_f32, Color32::from_rgb(180, 210, 255)),
+            )
+        } else {
+            (
+                Color32::from_rgb(186, 210, 240),
+                Stroke::new(2.0_f32, Color32::from_rgb(0, 60, 130)),
+            )
+        }
+    } else if state == 1 {
+        if dark {
+            (
+                Color32::from_rgb(55, 62, 74),
+                Stroke::new(2.0_f32, Color32::from_rgb(160, 190, 230)),
+            )
+        } else {
+            (
+                Color32::from_rgb(226, 236, 248),
+                Stroke::new(2.0_f32, Color32::from_rgb(0, 80, 150)),
+            )
+        }
+    } else if dark {
+        (
+            Color32::from_rgb(40, 44, 52),
+            Stroke::new(1.0_f32, Color32::from_rgb(90, 96, 108)),
+        )
+    } else {
+        (
+            Color32::from_rgb(245, 245, 245),
+            Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 120)),
+        )
+    };
+    let inner = egui::Frame::group(ui.style())
+        .fill(fill)
+        .stroke(stroke)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.heading(title);
+            ui.label(body);
+            ui.label(RichText::new(action).strong());
+        });
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(inner.response.rect, id, sense);
+    let next = if !enabled {
+        0
+    } else if response.is_pointer_button_down_on() {
+        2
+    } else if response.hovered() {
+        1
+    } else {
+        0
+    };
+    if next != state {
+        ui.data_mut(|d| d.insert_temp(id, next));
+        ui.ctx().request_repaint();
+    }
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    enabled && response.clicked()
+}
+
+fn draw_flow_arrow(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let color = ui.visuals().text_color();
+    let x = rect.center().x;
+    let top = rect.top() + 2.0;
+    let tip = rect.bottom() - 4.0;
+    painter.line_segment(
+        [egui::pos2(x, top), egui::pos2(x, tip - 8.0)],
+        Stroke::new(3.0_f32, color),
+    );
+    painter.line_segment(
+        [egui::pos2(x - 9.0, tip - 16.0), egui::pos2(x, tip)],
+        Stroke::new(3.0_f32, color),
+    );
+    painter.line_segment(
+        [egui::pos2(x + 9.0, tip - 16.0), egui::pos2(x, tip)],
+        Stroke::new(3.0_f32, color),
+    );
+    painter.text(
+        egui::pos2(x + 16.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Next: save permanently",
+        egui::FontId::proportional(13.0),
+        color,
+    );
 }
 
 /// One Cross press advances at most once, and a held press is ignored until release.
